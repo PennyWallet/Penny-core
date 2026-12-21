@@ -19,7 +19,7 @@ import { z } from 'zod';
 import type { PennyConfig } from '../config/schema.js';
 import { TESTNET_PASSPHRASE } from '../config/networks.js';
 import { PennyError } from '../errors.js';
-import type { RuleReader } from '../pairing/pairing.js';
+import type { OnChainRule, RuleReader } from '../pairing/pairing.js';
 import type { ChainIo } from '../penny.js';
 import { rpcLedgerClock } from '../signing/expiry.js';
 import type { SpendingLimitData } from './cap-usage.js';
@@ -50,6 +50,37 @@ export interface RpcChainOptions {
   /** Pairing reads (R5.07) plug in here; until then they fail loudly. */
   rules?: RuleReader;
   server?: rpc.Server;
+}
+
+const RULE_NOT_FOUND = /Error\(Contract, #3000\)/;
+
+const tagged = z
+  .array(z.unknown())
+  .min(1)
+  .transform((a, ctx) => {
+    if (typeof a[0] !== 'string') {
+      ctx.addIssue({ code: 'custom', message: 'enum tag must be a string' });
+      return z.NEVER;
+    }
+    return { tag: a[0], values: a.slice(1) };
+  });
+
+const contextRuleSchema = z.object({
+  id: z.number().int().nonnegative(),
+  context_type: tagged,
+  signers: z.array(tagged),
+  policies: z.array(z.string()),
+});
+
+/**
+ * A context rule as `scValToNative` gives it (Soroban enums are `[tag, ...values]`), in the shape
+ * `verifyPairing` checks. Anything unexpected is a network error, never a pass.
+ */
+export function parseContextRule(native: unknown): OnChainRule {
+  const r = contextRuleSchema.safeParse(native);
+  if (!r.success) throw new PennyError('NETWORK_ERROR', 'Unexpected context rule from the chain');
+  // Bytes arrive as Buffers, which are Uint8Arrays: verifyPairing's byte check works on them as is.
+  return r.data;
 }
 
 export function rpcChainIo(config: PennyConfig, opts: RpcChainOptions): ChainIo {
@@ -83,16 +114,37 @@ export function rpcChainIo(config: PennyConfig, opts: RpcChainOptions): ChainIo 
     return parseSpendingLimitData(scValToNative(sim.result.retval));
   }
 
+  /** `get_context_rule` on the smart account, by simulation (read-only, never submitted). */
+  async function getRule(contractId: string, ruleId: number): Promise<OnChainRule | undefined> {
+    const tx = new TransactionBuilder(new Account(READ_SOURCE, '0'), {
+      fee: '100',
+      networkPassphrase: TESTNET_PASSPHRASE,
+    })
+      .addOperation(new Contract(contractId).call('get_context_rule', xdr.ScVal.scvU32(ruleId)))
+      .setTimeout(30)
+      .build();
+    let sim: rpc.Api.SimulateTransactionResponse;
+    try {
+      sim = await server.simulateTransaction(tx);
+    } catch (e) {
+      throw new PennyError('NETWORK_ERROR', 'Could not reach Stellar RPC', { cause: e });
+    }
+    if (rpc.Api.isSimulationError(sim)) {
+      // The account's ContextRuleNotFound (seen on testnet for removed and never-made rules): no such rule.
+      if (RULE_NOT_FOUND.test(sim.error)) return undefined;
+      throw new PennyError('NETWORK_ERROR', 'Could not read the rule');
+    }
+    if (sim.result === undefined) throw new PennyError('NETWORK_ERROR', 'Could not read the rule');
+    return parseContextRule(scValToNative(sim.result.retval));
+  }
+
   return {
     reader: rpcChainReader({
       io: { rpc: server, spendingLimit },
       usdc: { code: 'USDC', issuer: config.usdcIssuer, contract: config.usdcSac },
       networkPassphrase: TESTNET_PASSPHRASE,
     }),
-    rules: opts.rules ?? {
-      getRule: () =>
-        Promise.reject(new PennyError('NOT_IMPLEMENTED', 'Rule reads arrive with R5.07')),
-    },
+    rules: opts.rules ?? { getRule },
     clock: rpcLedgerClock(server),
     async lookup(receipt) {
       // Without a hash there is no RPC-only way to find the payment yet; stay "unknown", never guess "failed".

@@ -2,7 +2,7 @@ import { Keypair, StrKey } from '@stellar/stellar-sdk';
 import { SmartAccountErrorCode, WebAuthnError, type SmartAccountKit } from 'smart-account-kit';
 import { describe, expect, it, vi } from 'vitest';
 import { PennyError } from '../errors.js';
-import type { OnChainRule } from '../pairing/pairing.js';
+import type { OnChainRule, PairingRequest } from '../pairing/pairing.js';
 import type { KeyStore } from '../storage/types.js';
 import type { DeviceKey, WalletRecord } from '../types.js';
 import {
@@ -381,5 +381,71 @@ describe('revokeDevice', () => {
     );
     await rejects(createPasskeyWallet(h.deps).revokeDevice(device.id), 'USER_REJECTED');
     expect(h.devices[0]?.revoked).toBe(false);
+  });
+});
+
+describe('approvePairing', () => {
+  const req = (over: Partial<PairingRequest> = {}): PairingRequest => ({
+    publicKey: Keypair.random().publicKey(),
+    label: 'Chrome extension',
+    surface: 'extension',
+    capUsdc: '50000000',
+    ...over,
+  });
+
+  it("adds a rule for the other device's key, saves it, and returns the callback to send back", async () => {
+    const h = harness({}, { wallet: WALLET });
+    const r = req();
+    const out = await createPasskeyWallet(h.deps).approvePairing(r);
+    const signer = vi.mocked(h.kit.rules.add).mock.calls[0]?.[2]?.[0] as unknown as {
+      values: unknown[];
+    };
+    expect([...(signer.values[1] as Uint8Array)]).toEqual([
+      ...StrKey.decodeEd25519PublicKey(r.publicKey),
+    ]);
+    expect(vi.mocked(h.kit.rules.add).mock.calls[0]?.[1]).toBe('dev:extension-abc123');
+    expect(out.callback).toEqual({ contractId: CONTRACT, ruleId: 7 });
+    expect(out.device).toMatchObject({
+      publicKey: r.publicKey,
+      surface: 'extension',
+      capPerPeriod: 50_000_000n,
+    });
+    expect(h.devices).toHaveLength(1);
+    expect(h.keyStore.generate).not.toHaveBeenCalled(); // the device keeps its own key
+  });
+
+  it('caps each surface at its default: == is fine, +1 is refused, and so are 0 and junk', async () => {
+    const ok = harness({}, { wallet: WALLET });
+    await createPasskeyWallet(ok.deps).approvePairing(req({ surface: 'cli', capUsdc: '10000000' }));
+    for (const bad of [
+      req({ surface: 'cli', capUsdc: '10000001' }),
+      req({ capUsdc: '50000001' }),
+      req({ capUsdc: '0' }),
+      req({ capUsdc: '-5' }),
+      req({ capUsdc: '1.5' }),
+      req({ capUsdc: '99999999999999999999999' }),
+    ]) {
+      const h = harness({}, { wallet: WALLET });
+      await rejects(createPasskeyWallet(h.deps).approvePairing(bad), 'INVALID_REQUEST');
+      expect(h.kit.signAndSubmitAdmin).not.toHaveBeenCalled();
+    }
+  });
+
+  it('refuses a key that is already paired, and needs a wallet', async () => {
+    const h = harness({}, { wallet: WALLET });
+    const r = req();
+    const w = createPasskeyWallet(h.deps);
+    await w.approvePairing(r);
+    await rejects(w.approvePairing(r), 'INVALID_REQUEST');
+    await rejects(createPasskeyWallet(harness().deps).approvePairing(req()), 'INVALID_REQUEST');
+  });
+
+  it('a rule that fails the on-chain check is not saved', async () => {
+    const h = harness({}, { wallet: WALLET });
+    h.kit.rules.get = vi.fn(() => Promise.reject(new Error('gone')));
+    await expect(createPasskeyWallet(h.deps).approvePairing(req())).rejects.toBeInstanceOf(
+      PennyError,
+    );
+    expect(h.devices).toHaveLength(0);
   });
 });
