@@ -72,9 +72,7 @@ export type DenyReason =
 export type AskReason = 'untrusted_site' | 'over_autopay' | 'rate_limited' | 'price_changed';
 
 export type Decision =
-  | { kind: 'auto' }
-  | { kind: 'ask'; reason: AskReason }
-  | { kind: 'deny'; reason: DenyReason };
+  { kind: 'auto' } | { kind: 'ask'; reason: AskReason } | { kind: 'deny'; reason: DenyReason };
 
 /** Everything decide() needs. Built by decide/context.ts; decide() itself does no I/O. */
 export interface DecisionContext {
@@ -106,13 +104,7 @@ export interface SignedPayment {
 }
 
 export type ReceiptStatus =
-  | 'queued'
-  | 'signing'
-  | 'submitted'
-  | 'settled'
-  | 'paid_not_delivered'
-  | 'failed'
-  | 'unknown';
+  'queued' | 'signing' | 'submitted' | 'settled' | 'paid_not_delivered' | 'failed' | 'unknown';
 
 export interface Receipt {
   /** Same as PaymentRequest.id. */

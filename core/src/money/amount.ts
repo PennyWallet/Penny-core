@@ -18,7 +18,8 @@ const DECIMAL_USDC = /^(0|[1-9][0-9]*)(\.[0-9]{1,7})?$/;
 
 /** Base-unit string → Amount. Rejects negatives, decimals, signs, whitespace and values over the ceiling. */
 export function parseAmount(s: AmountStr, max: Amount = MAX_REQUEST_AMOUNT): Amount {
-  if (!BASE_UNITS.test(s)) throw new PennyError('INVALID_REQUEST', `Invalid amount: ${JSON.stringify(s)}`);
+  if (!BASE_UNITS.test(s))
+    throw new PennyError('INVALID_REQUEST', `Invalid amount: ${JSON.stringify(s)}`);
   const value = BigInt(s);
   if (value > max) throw new PennyError('INVALID_REQUEST', 'Amount exceeds the sanity ceiling');
   return value;

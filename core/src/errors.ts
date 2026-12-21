@@ -34,7 +34,11 @@ export class PennyError extends Error {
   readonly code: PennyErrorCode;
   readonly requestId: string | undefined;
 
-  constructor(code: PennyErrorCode, message?: string, opts?: { requestId?: string; cause?: unknown }) {
+  constructor(
+    code: PennyErrorCode,
+    message?: string,
+    opts?: { requestId?: string; cause?: unknown },
+  ) {
     super(message ?? code, opts?.cause === undefined ? undefined : { cause: opts.cause });
     this.name = 'PennyError';
     this.code = code;

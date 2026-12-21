@@ -16,7 +16,13 @@ export interface WalletReader {
 export interface WalletAdmin extends WalletReader {
   create(label: string): Promise<WalletRecord>;
   connect(): Promise<WalletRecord>;
-  addDevice(input: { publicKey: string; label: string; surface: Surface; capPerPeriod: Amount; periodSeconds: number }): Promise<DeviceKey>;
+  addDevice(input: {
+    publicKey: string;
+    label: string;
+    surface: Surface;
+    capPerPeriod: Amount;
+    periodSeconds: number;
+  }): Promise<DeviceKey>;
   revokeDevice(deviceId: string): Promise<void>;
   setCap(deviceId: string, capPerPeriod: Amount): Promise<void>;
 }

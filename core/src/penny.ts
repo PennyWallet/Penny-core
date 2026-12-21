@@ -11,7 +11,11 @@ import { notImplemented } from './errors.js';
 
 export interface Penny {
   /** The whole payment pipeline. GET only for the extension's page-load flow. */
-  fetch(url: string, init: RequestInit | undefined, opts: import('./pipeline/fetch.js').PennyFetchOptions): Promise<Response>;
+  fetch(
+    url: string,
+    init: RequestInit | undefined,
+    opts: import('./pipeline/fetch.js').PennyFetchOptions,
+  ): Promise<Response>;
 }
 
 export function createPenny(_platform: Platform, _config: PennyConfig): Penny {

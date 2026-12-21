@@ -21,7 +21,11 @@ export interface Store {
   };
   wallet: { get(): Promise<WalletRecord | undefined>; set(w: WalletRecord): Promise<void> };
   settings: { get(): Promise<Settings>; set(s: Settings): Promise<void> };
-  siteRules: { get(origin: string): Promise<SiteRule | undefined>; put(rule: SiteRule): Promise<void>; list(): Promise<SiteRule[]> };
+  siteRules: {
+    get(origin: string): Promise<SiteRule | undefined>;
+    put(rule: SiteRule): Promise<void>;
+    list(): Promise<SiteRule[]>;
+  };
 }
 
 /** Device private keys never leave this interface. */
