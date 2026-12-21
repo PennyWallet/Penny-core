@@ -13,11 +13,13 @@ import {
   createSpendingLimitParams,
   IndexedDBStorage,
   LEDGERS_PER_DAY,
+  MemoryStorage,
   SmartAccountErrorCode,
   SmartAccountKit,
   WebAuthnError,
   type ConnectWalletResult,
   type CreateWalletResult,
+  type SmartAccountConfig,
   type TransactionResult,
 } from 'smart-account-kit';
 import type { PennyConfig } from '../config/schema.js';
@@ -64,6 +66,11 @@ export interface PasskeyKitOptions {
   origin: string;
   /** IndexedDB name for the kit's credential records (it refuses to reconnect without them). */
   storageName?: string;
+  /**
+   * Scripts and tests only (Node has no WebAuthn or IndexedDB): a software authenticator for the kit's
+   * documented testing hook, with in-memory storage. The PWA never passes this.
+   */
+  testAuthenticator?: NonNullable<SmartAccountConfig['webAuthn']>;
 }
 
 /** The real kit for the PWA. Call only from apps/web. */
@@ -76,10 +83,14 @@ export function createPasskeyKit(config: PennyConfig, opts: PasskeyKitOptions): 
     rpId: opts.rpId,
     rpName: 'Penny',
     allowedOrigins: [opts.origin],
-    storage: new IndexedDBStorage(opts.storageName ?? 'penny-kit'),
+    storage:
+      opts.testAuthenticator === undefined
+        ? new IndexedDBStorage(opts.storageName ?? 'penny-kit')
+        : new MemoryStorage(),
     relayerUrl: config.relayerUrl,
     horizonUrl: false,
     indexerUrl: false,
+    ...(opts.testAuthenticator === undefined ? {} : { webAuthn: opts.testAuthenticator }),
   });
 }
 
