@@ -106,10 +106,18 @@ interface KvRow {
   key: string;
   value: unknown;
 }
+/** Spelled out: `CryptoKeyPair` exists only in the DOM/WebWorker libs, and core also compiles under Node. */
+interface DeviceKeyPair {
+  publicKey: CryptoKey;
+  privateKey: CryptoKey;
+}
+function isKeyPair(v: unknown): v is DeviceKeyPair {
+  return typeof v === 'object' && v !== null && 'privateKey' in v && 'publicKey' in v;
+}
 interface KeyRow {
   deviceId: string;
   /** Non-extractable: the private key can sign but can never be read out. */
-  keyPair: CryptoKeyPair;
+  keyPair: DeviceKeyPair;
   publicKey: string;
 }
 
@@ -279,10 +287,14 @@ export function createDexieKeyStore(db: PennyDb, subtle: SubtleCrypto = crypto.s
       if (await db.keys.get(deviceId)) {
         throw new PennyError('INVALID_REQUEST', `A key already exists for device ${deviceId}`);
       }
-      const keyPair = (await subtle.generateKey({ name: 'Ed25519' }, false, [
+      const generated: unknown = await subtle.generateKey({ name: 'Ed25519' }, false, [
         'sign',
         'verify',
-      ])) as CryptoKeyPair;
+      ]);
+      if (!isKeyPair(generated)) {
+        throw new PennyError('SIGNING_FAILED', 'WebCrypto did not return an Ed25519 key pair');
+      }
+      const keyPair = generated;
       const raw = new Uint8Array(await subtle.exportKey('raw', keyPair.publicKey));
       const publicKey = StrKey.encodeEd25519PublicKey(raw);
       await db.keys.put({ deviceId, keyPair, publicKey });
