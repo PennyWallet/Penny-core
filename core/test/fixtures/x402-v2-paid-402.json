@@ -1,0 +1,13 @@
+{
+  "status": 402,
+  "headers": {
+    "cache-control": "no-store",
+    "connection": "keep-alive",
+    "content-length": "60",
+    "content-type": "application/json",
+    "date": "Mon, 21 Dec 2026 12:46:17 GMT",
+    "keep-alive": "timeout=5",
+    "payment-required": "eyJ4NDAyVmVyc2lvbiI6MiwiZXJyb3IiOiJpbnZhbGlkX2V4YWN0X3N0ZWxsYXJfcGF5bG9hZF9ldmVudF9ub3RfdHJhbnNmZXIiLCJyZXNvdXJjZSI6eyJ1cmwiOiJodHRwOi8vbG9jYWxob3N0Ojg3OTkvYXJ0aWNsZSIsImRlc2NyaXB0aW9uIjoiU3Bpa2UgYXJ0aWNsZSIsIm1pbWVUeXBlIjoiIn0sImFjY2VwdHMiOlt7InNjaGVtZSI6ImV4YWN0IiwibmV0d29yayI6InN0ZWxsYXI6dGVzdG5ldCIsImFtb3VudCI6IjUwMDAwMCIsImFzc2V0IjoiQ0JJRUxUSzZZQlpKVTVVUDJXV1FFVUNZS0xQVTZBVU5aMkJRNFdXRkVJRTNVU0NJSE1YUURBTUEiLCJwYXlUbyI6IkdBRkRKS0U2TTZXVk9FMlVHWDY3RUlJWVA1SFhMNzYyNVc1RElZWEpURktYN1I0VlFJRjJZRlZYIiwibWF4VGltZW91dFNlY29uZHMiOjMwMCwiZXh0cmEiOnsiYXJlRmVlc1Nwb25zb3JlZCI6dHJ1ZX19XX0="
+  },
+  "body": "{\"error\":\"invalid_exact_stellar_payload_event_not_transfer\"}"
+}

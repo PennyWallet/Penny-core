@@ -98,6 +98,11 @@ export interface SignedPayment {
   requestId: string;
   /** Signed Soroban auth entries, base64 XDR. */
   authEntriesXdr: string[];
+  /**
+   * The exact headers to resend, encoded once by the protocol library at signing time
+   * (x402: `PAYMENT-SIGNATURE`). Retries reuse them byte for byte and never re-sign (D15).
+   */
+  retryHeaders: Record<string, string>;
   deviceId: string;
   signedAt: EpochMs;
   expiresAtLedger: number;
