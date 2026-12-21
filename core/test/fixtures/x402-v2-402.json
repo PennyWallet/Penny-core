@@ -1,0 +1,13 @@
+{
+  "status": 402,
+  "headers": {
+    "cache-control": "no-store",
+    "connection": "keep-alive",
+    "content-length": "28",
+    "content-type": "application/json",
+    "date": "Mon, 21 Dec 2026 12:57:10 GMT",
+    "keep-alive": "timeout=5",
+    "payment-required": "eyJ4NDAyVmVyc2lvbiI6MiwiZXJyb3IiOiJQYXltZW50IHJlcXVpcmVkIiwicmVzb3VyY2UiOnsidXJsIjoiaHR0cDovL2xvY2FsaG9zdDo4Nzk5L2FydGljbGUiLCJkZXNjcmlwdGlvbiI6IlNwaWtlIGFydGljbGUiLCJtaW1lVHlwZSI6IiJ9LCJhY2NlcHRzIjpbeyJzY2hlbWUiOiJleGFjdCIsIm5ldHdvcmsiOiJzdGVsbGFyOnRlc3RuZXQiLCJhbW91bnQiOiI1MDAwMDAiLCJhc3NldCI6IkNCSUVMVEs2WUJaSlU1VVAyV1dRRVVDWUtMUFU2QVVOWjJCUTRXV0ZFSUUzVVNDSUhNWFFEQU1BIiwicGF5VG8iOiJHQUZESktFNk02V1ZPRTJVR1g2N0VJSVlQNUhYTDc2MjVXNURJWVhKVEZLWDdSNFZRSUYyWUZWWCIsIm1heFRpbWVvdXRTZWNvbmRzIjozMDAsImV4dHJhIjp7ImFyZUZlZXNTcG9uc29yZWQiOnRydWV9fV19"
+  },
+  "body": "{\"error\":\"Payment required\"}"
+}
