@@ -1,23 +1,171 @@
 /**
- * createPenny(platform, config) → { fetch, wallet, pairing, receipts }.
+ * createPenny(platform, config, chain) → { fetch, wallet, pairing, receipts }: the one object every
+ * surface uses. Chain access is injected (ChainIo) because policy and rule reads go through the kit,
+ * which each app sets up its own way; everything else is wired here.
  *
- * Roadmap: R3.17 · Design: ARCHITECTURE.md §6.1
- * Status: scaffold stub. Implement per ROADMAP.md, then update ROADMAP.md.
+ * Roadmap: R3.17 · Design: ARCHITECTURE.md §6.1, §6.8
  */
-
-import type { Platform } from './platform.js';
 import type { PennyConfig } from './config/schema.js';
-import { notImplemented } from './errors.js';
+import { TESTNET_PASSPHRASE } from './config/networks.js';
+import { PennyError } from './errors.js';
+import {
+  approveUrl,
+  pairingCode,
+  verifyPairing,
+  type PairingCheck,
+  type PairingRequest,
+  type RuleReader,
+} from './pairing/pairing.js';
+import { pennyFetch, type PennyFetchOptions } from './pipeline/fetch.js';
+import type { Platform } from './platform.js';
+import { createX402Adapter } from './protocols/x402.js';
+import { createX402PaymentBuilder } from './protocols/x402-payment.js';
+import { createPaymentQueue } from './queue/payment-queue.js';
+import { reconcileOnStartup, type ChainOutcome } from './receipts/receipts.js';
+import type { LedgerClock } from './signing/expiry.js';
+import { createDeviceSigner, type DeviceSigner } from './signing/signer.js';
+import type { Asset, DeviceKey, Receipt, Surface } from './types.js';
+import {
+  createWalletReader,
+  type ChainReader,
+  type WalletReader,
+} from './wallet/wallet-service.js';
+
+/** Everything Penny reads from the chain. Built by the app from RPC and the kit. */
+export interface ChainIo {
+  reader: ChainReader;
+  rules: RuleReader;
+  clock: LedgerClock;
+  /** What the chain says about an in-flight receipt (by tx hash, or by expiry). */
+  lookup(receipt: Receipt): Promise<ChainOutcome>;
+}
 
 export interface Penny {
   /** The whole payment pipeline. GET only for the extension's page-load flow. */
-  fetch(
-    url: string,
-    init: RequestInit | undefined,
-    opts: import('./pipeline/fetch.js').PennyFetchOptions,
-  ): Promise<Response>;
+  fetch(url: string, init: RequestInit | undefined, opts: PennyFetchOptions): Promise<Response>;
+  wallet: WalletReader;
+  pairing: {
+    code(publicKey: string): Promise<string>;
+    approveUrl(req: PairingRequest): string;
+    /** Checks the PWA's callback on-chain against this device's key. */
+    verify(callback: unknown, publicKey: string): Promise<PairingCheck>;
+  };
+  receipts: {
+    list(opts?: { limit?: number; origin?: string }): Promise<Receipt[]>;
+    /** Run once on startup (the extension worker can die mid-payment). */
+    reconcile(): Promise<Receipt[]>;
+    clearHistory(): Promise<void>;
+  };
 }
 
-export function createPenny(_platform: Platform, _config: PennyConfig): Penny {
-  return notImplemented('R3.17');
+export function createPenny(platform: Platform, config: PennyConfig, chain: ChainIo): Penny {
+  const usdc: Asset = {
+    code: 'USDC',
+    issuer: config.usdcIssuer,
+    contract: config.usdcSac,
+    decimals: 7,
+  };
+  const supportedAssets = [usdc];
+  const wallet = createWalletReader({
+    chain: chain.reader,
+    store: platform.store,
+    now: platform.now,
+    logger: platform.logger,
+  });
+  const queue = createPaymentQueue();
+  const adapter = createX402Adapter({
+    network: config.network,
+    supportedAssets,
+    now: platform.now,
+    newId: () => crypto.randomUUID(),
+  });
+  // One signer per device for the life of this instance, so its sign-once guard spans every fetch.
+  const signers = new Map<string, DeviceSigner>();
+  const signerFor = (device: DeviceKey): DeviceSigner => {
+    let s = signers.get(device.id);
+    if (s === undefined) {
+      s = createDeviceSigner({
+        keyStore: platform.keyStore,
+        deviceId: device.id,
+        publicKey: device.publicKey,
+        contextRuleId: device.contextRuleId,
+        ed25519Verifier: config.ed25519Verifier,
+        accountWasmHash: config.accountWasmHash,
+        networkPassphrase: TESTNET_PASSPHRASE,
+      });
+      signers.set(device.id, s);
+    }
+    return s;
+  };
+  const deviceFor = async (surface: Surface): Promise<DeviceKey> => {
+    const device = (await platform.store.devices.list()).find(
+      (d) => d.surface === surface && !d.revoked,
+    );
+    if (device === undefined) {
+      throw new PennyError('DEVICE_REVOKED', `This ${surface} is not paired with a wallet`);
+    }
+    return device;
+  };
+
+  return {
+    wallet,
+
+    async fetch(url, init, opts) {
+      const record = await platform.store.wallet.get();
+      if (record === undefined) throw new PennyError('INVALID_REQUEST', 'No wallet set up yet');
+      const device = await deviceFor(opts.surface);
+      return pennyFetch(
+        {
+          fetch: platform.fetch,
+          adapters: [adapter],
+          builders: {
+            x402: createX402PaymentBuilder({
+              walletContractId: record.contractId,
+              rpcUrl: config.rpcUrl,
+            }),
+          },
+          wallet: record,
+          walletReader: wallet,
+          device: () => Promise.resolve(device),
+          queue,
+          store: platform.store,
+          signer: signerFor(device),
+          clock: chain.clock,
+          context: { network: config.network, supportedAssets },
+          now: platform.now,
+          logger: platform.logger,
+        },
+        url,
+        init,
+        opts,
+      );
+    },
+
+    pairing: {
+      code: pairingCode,
+      approveUrl: (req) => approveUrl(config.pwaOrigin, req),
+      verify: (callback, publicKey) =>
+        verifyPairing(
+          callback,
+          {
+            publicKey,
+            ed25519Verifier: config.ed25519Verifier,
+            usdcContract: config.usdcSac,
+            spendingLimitPolicy: config.spendingLimitPolicy,
+          },
+          chain.rules,
+        ),
+    },
+
+    receipts: {
+      list: (opts) => platform.store.receipts.list(opts),
+      clearHistory: () => platform.store.receipts.clearHistory(),
+      reconcile: () =>
+        reconcileOnStartup({
+          receipts: platform.store.receipts,
+          lookup: chain.lookup,
+          now: platform.now,
+        }),
+    },
+  };
 }
