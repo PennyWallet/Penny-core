@@ -43,7 +43,12 @@ export {
   type WalletReader,
 } from './wallet/wallet-service.js';
 export type { SpendingLimitData } from './wallet/cap-usage.js';
-export { parseSpendingLimitData, rpcChainIo, type RpcChainOptions } from './wallet/rpc-chain.js';
+export {
+  parseContextRule,
+  parseSpendingLimitData,
+  rpcChainIo,
+  type RpcChainOptions,
+} from './wallet/rpc-chain.js';
 export {
   createPasskeyKit,
   createPasskeyWallet,
@@ -56,6 +61,7 @@ export type { ChainOutcome } from './receipts/receipts.js';
 
 // Pairing: the PWA side reads the approve link; devices use penny.pairing
 export {
+  pairingCode,
   parseApproveFragment,
   type OnChainRule,
   type PairingCallback,

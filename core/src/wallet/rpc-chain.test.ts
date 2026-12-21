@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { parseConfig } from '../config/schema.js';
 import { PennyError } from '../errors.js';
 import type { Receipt } from '../types.js';
-import { parseSpendingLimitData, rpcChainIo } from './rpc-chain.js';
+import { parseContextRule, parseSpendingLimitData, rpcChainIo } from './rpc-chain.js';
 
 const config = parseConfig({
   NETWORK: 'stellar:testnet',
@@ -138,5 +138,50 @@ describe('rpcChainIo', () => {
         status: 'pending',
       });
     });
+  });
+});
+
+describe('parseContextRule', () => {
+  // The shape scValToNative gave for rule 1 of the spike wallet on testnet (2026-12-21).
+  const native = {
+    context_type: ['CallContract', 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA'],
+    id: 1,
+    name: 'dev:web',
+    policies: ['CC3CEYQAP6NPNFIYSWL5MVZRCPJZGWX4XO7WDEJOUVGO2FZX5OONYPA5'],
+    policy_ids: [0],
+    signer_ids: [1],
+    signers: [
+      [
+        'External',
+        'CAAVTMCBXEIBPR64EAASKFXERVPYFZA2JYP5A3BG6PESWEFUJX5IHKN4',
+        new Uint8Array(32).fill(9),
+      ],
+    ],
+    valid_until: null,
+  };
+
+  it('turns Soroban enum arrays into the {tag, values} shape verifyPairing checks', () => {
+    const r = parseContextRule(native);
+    expect(r.id).toBe(1);
+    expect(r.context_type).toEqual({
+      tag: 'CallContract',
+      values: ['CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA'],
+    });
+    expect(r.signers[0]?.tag).toBe('External');
+    expect(r.signers[0]?.values[1]).toBeInstanceOf(Uint8Array);
+    expect(r.policies).toEqual(native.policies);
+  });
+
+  it('anything unexpected is a NETWORK_ERROR, never a pass', () => {
+    for (const bad of [
+      null,
+      {},
+      { ...native, id: -1 },
+      { ...native, signers: [[]] },
+      { ...native, context_type: [7, 'x'] },
+      { ...native, policies: [1] },
+    ]) {
+      expect(() => parseContextRule(bad)).toThrow(PennyError);
+    }
   });
 });
