@@ -28,6 +28,8 @@ export type PaymentBuilder = (
 export function createX402PaymentBuilder(opts: {
   walletContractId: string;
   rpcUrl: string;
+  /** Configured Horizon (T26): the library reads ledger times there; without it, it picks its own default. */
+  horizonUrl: string;
 }): PaymentBuilder {
   return async (req, session) => {
     if (req.protocol !== 'x402')
@@ -54,7 +56,7 @@ export function createX402PaymentBuilder(opts: {
     const client = new x402HTTPClient(
       new x402Client().register(
         req.network,
-        new ExactStellarScheme(signer as never, { url: opts.rpcUrl }),
+        new ExactStellarScheme(signer as never, { url: opts.rpcUrl, horizonUrl: opts.horizonUrl }),
       ),
     );
     // Only the option Penny validated and the user approved: the library may not pick another.

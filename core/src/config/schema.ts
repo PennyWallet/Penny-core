@@ -23,6 +23,8 @@ export const configSchema = z.object({
   // Testnet only (Constraints.md §3.2): no other value can pass.
   NETWORK: z.literal('stellar:testnet'),
   RPC_URL: httpUrl,
+  // Only for @x402/stellar's ledger-time estimate (T26); core's own expiry never depends on it.
+  HORIZON_URL: httpUrl,
   USDC_SAC: contractId,
   USDC_ISSUER: accountId,
   ACCOUNT_WASM_HASH: z.string().regex(/^[0-9a-f]{64}$/, 'must be a 64-char hex WASM hash'),
@@ -51,6 +53,7 @@ export const SERVER_ONLY_KEYS = [
 export interface PennyConfig {
   network: 'stellar:testnet';
   rpcUrl: string;
+  horizonUrl: string;
   usdcSac: string;
   usdcIssuer: string;
   accountWasmHash: string;
@@ -75,6 +78,7 @@ export function parseConfig(env: Record<string, string | undefined>): PennyConfi
   const config: PennyConfig = {
     network: e.NETWORK,
     rpcUrl: e.RPC_URL,
+    horizonUrl: e.HORIZON_URL,
     usdcSac: e.USDC_SAC,
     usdcIssuer: e.USDC_ISSUER,
     accountWasmHash: e.ACCOUNT_WASM_HASH,
