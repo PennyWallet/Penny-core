@@ -51,6 +51,7 @@ export interface OnboardingKit {
       policies: Map<string, unknown>,
     ): Promise<{ result: { id: number } }>;
     get(id: number): Promise<{ result: OnChainRule }>;
+    remove(id: number): Promise<unknown>;
   };
   convertPolicyParams(policyType: 'spending_limit', params: unknown): unknown;
   signAndSubmitAdmin(transaction: never): Promise<TransactionResult>;
@@ -95,6 +96,11 @@ export interface PasskeyWallet {
     device: DeviceKey;
     tx: string;
   }>;
+  /**
+   * Passkey prompt: removes the device's on-chain rule, so its key can no longer move money (L4). Confirms
+   * the rule is gone on-chain, then marks the device revoked and deletes its key if it lives here.
+   */
+  revokeDevice(deviceId: string): Promise<{ device: DeviceKey; tx: string }>;
 }
 
 export interface PasskeyWalletDeps {
@@ -134,6 +140,14 @@ function passkeyError(err: unknown): PennyError {
 }
 
 export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
+  /** Admin calls sign with the passkey of this wallet; reconnect (one prompt) if the kit holds another. */
+  const ensureConnected = async (contractId: string): Promise<void> => {
+    try {
+      if (deps.kit.contractId !== contractId) await deps.kit.connectWallet({ prompt: true });
+    } catch (err) {
+      throw passkeyError(err);
+    }
+  };
   return {
     async create(label) {
       const name = label.trim();
@@ -196,12 +210,7 @@ export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
       if (wallet === undefined) throw new PennyError('INVALID_REQUEST', 'No wallet set up yet');
       if (input.capPerPeriod <= 0n)
         throw new PennyError('INVALID_REQUEST', 'Daily limit must be above zero');
-      try {
-        if (deps.kit.contractId !== wallet.contractId)
-          await deps.kit.connectWallet({ prompt: true });
-      } catch (err) {
-        throw passkeyError(err);
-      }
+      await ensureConnected(wallet.contractId);
       const id = `${input.surface}-${(deps.newId ?? randomHex6)()}`;
       const { publicKey } = await deps.keyStore.generate(id);
       try {
@@ -269,6 +278,38 @@ export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
         await deps.keyStore.remove(id);
         throw err;
       }
+    },
+    async revokeDevice(deviceId) {
+      const wallet = await deps.store.wallet.get();
+      if (wallet === undefined) throw new PennyError('INVALID_REQUEST', 'No wallet set up yet');
+      const device = (await deps.store.devices.list()).find((d) => d.id === deviceId);
+      if (device === undefined) throw new PennyError('INVALID_REQUEST', 'Unknown device');
+      if (device.revoked) throw new PennyError('DEVICE_REVOKED', 'This device is already revoked');
+      await ensureConnected(wallet.contractId);
+      const remove = await deps.kit.rules.remove(device.contextRuleId);
+      let submitted: TransactionResult;
+      try {
+        submitted = await deps.kit.signAndSubmitAdmin(remove as never);
+      } catch (err) {
+        throw passkeyError(err);
+      }
+      if (!submitted.success) {
+        throw new PennyError(
+          'SETTLEMENT_FAILED',
+          `Revoking the device failed: ${submitted.error.message}`,
+        );
+      }
+      // Trust the chain, not our submit result: the rule must no longer be readable.
+      const stillThere = await deps.kit.rules.get(device.contextRuleId).then(
+        () => true,
+        () => false,
+      );
+      if (stillThere)
+        throw new PennyError('SETTLEMENT_FAILED', 'The device rule is still on-chain');
+      const revoked: DeviceKey = { ...device, revoked: true };
+      await deps.store.devices.put(revoked);
+      await deps.keyStore.remove(device.id);
+      return { device: revoked, tx: submitted.hash };
     },
   };
 }

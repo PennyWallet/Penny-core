@@ -76,6 +76,10 @@ function harness(over: Partial<OnboardingKit> = {}, opts: { wallet?: WalletRecor
           ? Promise.reject(new Error('no rule'))
           : Promise.resolve({ result: lastRule }),
       ),
+      remove: vi.fn(() => {
+        lastRule = undefined;
+        return Promise.resolve({});
+      }),
     },
     convertPolicyParams: vi.fn((_t, p: unknown) => p),
     signAndSubmitAdmin: vi.fn(() => Promise.resolve({ success: true as const, hash: HASH })),
@@ -97,7 +101,9 @@ function harness(over: Partial<OnboardingKit> = {}, opts: { wallet?: WalletRecor
       },
       devices: {
         put: (d) => {
-          devices.push(d);
+          const i = devices.findIndex((x) => x.id === d.id);
+          if (i === -1) devices.push(d);
+          else devices[i] = d;
           return Promise.resolve();
         },
         list: () => Promise.resolve(devices),
@@ -247,6 +253,7 @@ describe('addDevice', () => {
       {
         rules: {
           add: () => Promise.resolve({ result: { id: 7 } }),
+          remove: () => Promise.resolve({}),
           get: () =>
             Promise.resolve({
               result: {
@@ -308,5 +315,71 @@ describe('addDevice', () => {
     const h = harness({ contractId: undefined }, { wallet: WALLET });
     await createPasskeyWallet(h.deps).addDevice(input);
     expect(h.kit.connectWallet).toHaveBeenCalledWith({ prompt: true });
+  });
+});
+
+describe('revokeDevice', () => {
+  const paired = async () => {
+    const h = harness({}, { wallet: WALLET });
+    const { device } = await createPasskeyWallet(h.deps).addDevice({
+      surface: 'web',
+      label: 'This browser',
+      capPerPeriod: 50_000_000n,
+    });
+    vi.mocked(h.kit.signAndSubmitAdmin).mockClear();
+    return { h, device };
+  };
+
+  it('removes the rule with one admin signature, then marks the device revoked and drops its key', async () => {
+    const { h, device } = await paired();
+    const r = await createPasskeyWallet(h.deps).revokeDevice(device.id);
+    expect(h.kit.rules.remove).toHaveBeenCalledWith(7);
+    expect(h.kit.signAndSubmitAdmin).toHaveBeenCalledTimes(1);
+    expect(r).toEqual({ device: { ...device, revoked: true }, tx: HASH });
+    expect(h.devices).toEqual([{ ...device, revoked: true }]);
+    expect(h.keys.has(device.id)).toBe(false);
+  });
+
+  it('refuses unknown or already revoked devices without signing', async () => {
+    const { h, device } = await paired();
+    const w = createPasskeyWallet(h.deps);
+    await rejects(w.revokeDevice('nope'), 'INVALID_REQUEST');
+    await w.revokeDevice(device.id);
+    vi.mocked(h.kit.signAndSubmitAdmin).mockClear();
+    await rejects(w.revokeDevice(device.id), 'DEVICE_REVOKED');
+    expect(h.kit.signAndSubmitAdmin).not.toHaveBeenCalled();
+  });
+
+  it('a failed submit or a rule still on-chain leaves the device and its key untouched', async () => {
+    const { h, device } = await paired();
+    vi.mocked(h.kit.signAndSubmitAdmin).mockResolvedValueOnce({
+      success: false,
+      error: new Error('boom') as never,
+    });
+    await rejects(createPasskeyWallet(h.deps).revokeDevice(device.id), 'SETTLEMENT_FAILED');
+    expect(h.devices[0]?.revoked).toBe(false);
+    expect(h.keys.has(device.id)).toBe(true);
+    // The submit "succeeds" but the fake chain keeps the rule: the on-chain check must catch it.
+    const kept = harness({}, { wallet: WALLET });
+    const added = await createPasskeyWallet(kept.deps).addDevice({
+      surface: 'web',
+      label: 'x',
+      capPerPeriod: 1n,
+    });
+    kept.kit.rules.remove = vi.fn(() => Promise.resolve({}));
+    await rejects(
+      createPasskeyWallet(kept.deps).revokeDevice(added.device.id),
+      'SETTLEMENT_FAILED',
+    );
+    expect(kept.devices[0]?.revoked).toBe(false);
+  });
+
+  it('a cancelled passkey prompt is USER_REJECTED', async () => {
+    const { h, device } = await paired();
+    vi.mocked(h.kit.signAndSubmitAdmin).mockRejectedValueOnce(
+      new WebAuthnError('cancelled', SmartAccountErrorCode.WEBAUTHN_CANCELLED),
+    );
+    await rejects(createPasskeyWallet(h.deps).revokeDevice(device.id), 'USER_REJECTED');
+    expect(h.devices[0]?.revoked).toBe(false);
   });
 });
