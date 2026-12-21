@@ -6,8 +6,13 @@
  *
  * Roadmap: R5.03 · Req: W1, W2 · Design: ARCHITECTURE.md §8.1, Decision.md D11, D24
  */
+import { StrKey } from '@stellar/stellar-sdk';
 import {
+  createCallContractContext,
+  createEd25519Signer,
+  createSpendingLimitParams,
   IndexedDBStorage,
+  LEDGERS_PER_DAY,
   SmartAccountErrorCode,
   SmartAccountKit,
   WebAuthnError,
@@ -18,8 +23,16 @@ import {
 import type { PennyConfig } from '../config/schema.js';
 import { TESTNET_PASSPHRASE } from '../config/networks.js';
 import { PennyError } from '../errors.js';
-import type { Store } from '../storage/types.js';
-import type { EpochMs, WalletRecord } from '../types.js';
+import { verifyPairing, type OnChainRule } from '../pairing/pairing.js';
+import type { KeyStore, Store } from '../storage/types.js';
+import {
+  DEFAULTS,
+  type Amount,
+  type DeviceKey,
+  type EpochMs,
+  type Surface,
+  type WalletRecord,
+} from '../types.js';
 
 /** The kit calls Penny uses for onboarding (a seam for tests). */
 export interface OnboardingKit {
@@ -29,6 +42,18 @@ export interface OnboardingKit {
     options: { autoSubmit: true },
   ): Promise<CreateWalletResult & { submitResult?: TransactionResult }>;
   connectWallet(options: { prompt: true }): Promise<ConnectWalletResult | null>;
+  readonly contractId: string | undefined;
+  readonly rules: {
+    add(
+      contextType: ReturnType<typeof createCallContractContext>,
+      name: string,
+      signers: ReturnType<typeof createEd25519Signer>[],
+      policies: Map<string, unknown>,
+    ): Promise<{ result: { id: number } }>;
+    get(id: number): Promise<{ result: OnChainRule }>;
+  };
+  convertPolicyParams(policyType: 'spending_limit', params: unknown): unknown;
+  signAndSubmitAdmin(transaction: never): Promise<TransactionResult>;
 }
 
 export interface PasskeyKitOptions {
@@ -62,13 +87,33 @@ export interface PasskeyWallet {
   create(label: string): Promise<{ wallet: WalletRecord; deployTx: string }>;
   /** Passkey prompt; reconnects a wallet this browser has created or connected before. */
   connect(): Promise<WalletRecord>;
+  /**
+   * Passkey prompt: adds this device's on-chain rule (USDC calls only, one Ed25519 device key, daily
+   * spending limit), confirms the rule on-chain, then saves the device. The key never leaves the KeyStore.
+   */
+  addDevice(input: { surface: Surface; label: string; capPerPeriod: Amount }): Promise<{
+    device: DeviceKey;
+    tx: string;
+  }>;
 }
 
 export interface PasskeyWalletDeps {
   kit: OnboardingKit;
-  store: Pick<Store, 'wallet'>;
+  store: Pick<Store, 'wallet' | 'devices'>;
+  keyStore: KeyStore;
+  config: Pick<PennyConfig, 'usdcSac' | 'ed25519Verifier' | 'spendingLimitPolicy'>;
   now(): EpochMs;
+  /** 6 hex chars; rule names are at most 20 bytes, so `dev:extension-` leaves exactly 6. */
+  newId?: () => string;
 }
+
+const randomHex6 = (): string =>
+  Array.from(crypto.getRandomValues(new Uint8Array(3)), (b) =>
+    b.toString(16).padStart(2, '0'),
+  ).join('');
+
+/** One day of ledgers: the spending-limit window (rolling, spike R2.03). */
+const PERIOD_SECONDS = 86_400;
 
 /** A cancelled or failed passkey prompt is the user's choice, not a Penny failure. */
 function passkeyError(err: unknown): PennyError {
@@ -144,6 +189,86 @@ export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
       };
       await deps.store.wallet.set(wallet);
       return wallet;
+    },
+
+    async addDevice(input) {
+      const wallet = await deps.store.wallet.get();
+      if (wallet === undefined) throw new PennyError('INVALID_REQUEST', 'No wallet set up yet');
+      if (input.capPerPeriod <= 0n)
+        throw new PennyError('INVALID_REQUEST', 'Daily limit must be above zero');
+      try {
+        if (deps.kit.contractId !== wallet.contractId)
+          await deps.kit.connectWallet({ prompt: true });
+      } catch (err) {
+        throw passkeyError(err);
+      }
+      const id = `${input.surface}-${(deps.newId ?? randomHex6)()}`;
+      const { publicKey } = await deps.keyStore.generate(id);
+      try {
+        const add = await deps.kit.rules.add(
+          createCallContractContext(deps.config.usdcSac),
+          `dev:${id}`,
+          [
+            createEd25519Signer(
+              deps.config.ed25519Verifier,
+              StrKey.decodeEd25519PublicKey(publicKey),
+            ),
+          ],
+          new Map([
+            [
+              deps.config.spendingLimitPolicy,
+              deps.kit.convertPolicyParams(
+                'spending_limit',
+                createSpendingLimitParams(input.capPerPeriod, LEDGERS_PER_DAY),
+              ),
+            ],
+          ]),
+        );
+        let submitted: TransactionResult;
+        try {
+          submitted = await deps.kit.signAndSubmitAdmin(add as never);
+        } catch (err) {
+          throw passkeyError(err);
+        }
+        if (!submitted.success) {
+          throw new PennyError(
+            'SETTLEMENT_FAILED',
+            `Adding the device failed: ${submitted.error.message}`,
+          );
+        }
+        const contextRuleId = add.result.id;
+        // Same check a paired extension or CLI runs: never trust our own submit result alone.
+        const check = await verifyPairing(
+          { contractId: wallet.contractId, ruleId: contextRuleId },
+          {
+            publicKey,
+            ed25519Verifier: deps.config.ed25519Verifier,
+            usdcContract: deps.config.usdcSac,
+            spendingLimitPolicy: deps.config.spendingLimitPolicy,
+          },
+          { getRule: async (_contract, ruleId) => (await deps.kit.rules.get(ruleId)).result },
+        );
+        if (!check.ok)
+          throw new PennyError('SIGNING_FAILED', `Device rule check failed: ${check.reason}`);
+        const device: DeviceKey = {
+          id,
+          contextRuleId,
+          publicKey,
+          surface: input.surface,
+          label: input.label,
+          capPerPeriod: input.capPerPeriod,
+          periodSeconds: PERIOD_SECONDS,
+          siteBudgetPerDay: DEFAULTS.siteBudgetPerDay,
+          revoked: false,
+          createdAt: deps.now(),
+        };
+        await deps.store.devices.put(device);
+        return { device, tx: submitted.hash };
+      } catch (err) {
+        // No rule (or an unverified one) means the key is useless: drop it so it can't be mistaken for paired.
+        await deps.keyStore.remove(id);
+        throw err;
+      }
     },
   };
 }
