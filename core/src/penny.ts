@@ -124,6 +124,7 @@ export function createPenny(platform: Platform, config: PennyConfig, chain: Chai
               x402: createX402PaymentBuilder({
                 walletContractId: record.contractId,
                 rpcUrl: config.rpcUrl,
+                horizonUrl: config.horizonUrl,
               }),
             },
             wallet: record,

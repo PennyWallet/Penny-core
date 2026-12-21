@@ -15,6 +15,7 @@ import type { Receipt } from './types.js';
 const CONFIG: core.PennyConfig = {
   network: 'stellar:testnet',
   rpcUrl: 'https://soroban-testnet.stellar.org',
+  horizonUrl: 'https://horizon-testnet.stellar.org',
   usdcSac: core.TESTNET_USDC.contract,
   usdcIssuer: core.TESTNET_USDC.issuer,
   accountWasmHash: core.ACCOUNT_WASM_HASH_V080,

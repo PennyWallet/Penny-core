@@ -8,6 +8,7 @@ import { parseContextRule, parseSpendingLimitData, rpcChainIo } from './rpc-chai
 const config = parseConfig({
   NETWORK: 'stellar:testnet',
   RPC_URL: 'https://soroban-testnet.stellar.org',
+  HORIZON_URL: 'https://horizon-testnet.stellar.org',
   USDC_SAC: 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
   USDC_ISSUER: 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5',
   ACCOUNT_WASM_HASH: 'c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1',
