@@ -64,7 +64,8 @@ export function ApprovalSheet(props: ApprovalSheetProps) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-stone-900/40 sm:items-center">
+    <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-6">
+      <div aria-hidden="true" className="animate-fade-in absolute inset-0 bg-ink/45" />
       <div
         ref={dialog}
         role="dialog"
@@ -72,68 +73,78 @@ export function ApprovalSheet(props: ApprovalSheetProps) {
         aria-labelledby={titleId}
         tabIndex={-1}
         onKeyDown={onKeyDown}
-        className="w-full max-w-md space-y-4 rounded-t-2xl bg-white p-5 shadow-xl outline-none sm:rounded-2xl"
+        className="animate-sheet-up sm:animate-sheet-pop relative max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-card bg-paper-raised px-6 pt-3 pb-[calc(1.5rem+env(safe-area-inset-bottom))] shadow-float outline-none sm:rounded-card sm:pt-6 sm:pb-6"
       >
-        <div>
-          <p className="text-sm text-stone-500">Pay</p>
-          <h2 id={titleId} className="break-all text-2xl font-semibold text-stone-900">
+        <div
+          aria-hidden="true"
+          className="mx-auto mb-5 h-1 w-10 rounded-pill bg-rule-strong sm:hidden"
+        />
+
+        <header className="space-y-1">
+          <p className="label">Pay</p>
+          <h2 id={titleId} className="text-[1.375rem] leading-7 font-semibold break-all text-ink">
             {request.displayDomain}
           </h2>
-          <p className="break-all text-xs text-stone-500">{request.origin}</p>
+          <p className="font-mono text-[0.75rem] leading-5 break-all text-ink-3">
+            {request.origin}
+          </p>
+        </header>
+
+        <div className="mt-6 border-y border-rule py-5">
+          <p className="figure text-figure text-ink">
+            <Money value={props.amountLabel} />
+          </p>
+          <p className="mt-3 text-body text-ink-2">{WHY[reason]}</p>
         </div>
 
-        <p className="text-3xl font-semibold">
-          <Money value={props.amountLabel} />
-        </p>
-        <p className="text-sm text-stone-700">{WHY[reason]}</p>
-
         {request.description !== undefined && request.description !== '' && (
-          <figure className="rounded-lg border border-dashed border-stone-300 p-3 text-sm">
-            <figcaption className="text-xs text-stone-500">The site says:</figcaption>
-            <blockquote className="mt-1 break-words text-stone-700">
+          <figure className="mt-5 rounded-control bg-paper-sunk px-4 py-3">
+            <figcaption className="label">The site says:</figcaption>
+            <blockquote className="mt-1.5 font-serif text-body break-words text-ink-2 italic">
               “{request.description}”
             </blockquote>
           </figure>
         )}
 
-        <dl className="space-y-1 text-xs text-stone-600">
-          <div className="flex gap-2">
-            <dt className="shrink-0">Paid to</dt>
-            <dd className="break-all font-mono">{request.payTo}</dd>
+        <dl className="mt-5 space-y-2 text-fine">
+          <div className="grid grid-cols-[5.5rem_1fr] gap-3">
+            <dt className="label pt-0.5">Paid to</dt>
+            <dd className="font-mono text-[0.75rem] leading-5 break-all text-ink-2">
+              {request.payTo}
+            </dd>
           </div>
           {props.remainingLabel !== undefined && (
-            <div className="flex gap-2">
-              <dt className="shrink-0">Limit</dt>
-              <dd>{props.remainingLabel}</dd>
+            <div className="grid grid-cols-[5.5rem_1fr] gap-3">
+              <dt className="label pt-0.5">Limit</dt>
+              <dd className="text-ink-2 tabular-nums">{props.remainingLabel}</dd>
             </div>
           )}
         </dl>
 
-        <label className="flex items-center gap-2 text-sm">
+        <label className="mt-5 flex min-h-11 cursor-pointer items-start gap-3 text-body text-ink">
           <input
             type="checkbox"
             checked={trust}
             onChange={(e) => setTrust(e.target.checked)}
-            className="h-4 w-4"
+            className="mt-0.5 size-5 shrink-0 cursor-pointer"
           />
-          Trust this site for 30 days (pay small amounts without asking)
+          <span>
+            Trust this site for 30 days{' '}
+            <span className="text-ink-3">(pay small amounts without asking)</span>
+          </span>
         </label>
 
-        <div className="flex gap-3">
-          <button
-            type="button"
-            onClick={props.onReject}
-            className="flex-1 rounded-lg border border-stone-300 px-4 py-2.5 font-medium hover:bg-stone-50"
-          >
+        <div className="mt-6 grid grid-cols-[1fr_1.6fr] gap-3">
+          <button type="button" onClick={props.onReject} className="btn btn-secondary h-12">
             Cancel
           </button>
           <button
             type="button"
             onClick={() => props.onApprove(trust)}
             aria-label={`Pay ${props.amountLabel} USDC to ${request.displayDomain}`}
-            className="flex-1 rounded-lg bg-orange-700 px-4 py-2.5 font-medium text-white hover:bg-orange-800"
+            className="btn btn-primary h-12"
           >
-            Pay <Money value={props.amountLabel} className="text-white [&>span]:text-orange-100" />
+            Pay <Money value={props.amountLabel} className="[&>span]:text-on-accent/75" />
           </button>
         </div>
       </div>

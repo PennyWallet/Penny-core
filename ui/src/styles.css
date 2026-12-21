@@ -1,1 +1,393 @@
-/* Tailwind entry (R5.02). */
+/*
+ * Penny design tokens and recipes ("ledger paper"), shared by every Penny UI (the PWA today, the extension's
+ * popup and approval window next). The full rules are in docs/design.md; read it before styling a screen.
+ *
+ * Use: in a Tailwind 4 entry stylesheet, after `@import 'tailwindcss';`, add `@import '@penny/ui/styles.css';`.
+ * The @source below makes Tailwind scan this package's components for class names wherever it is imported.
+ *
+ * Semantic tokens first (use these in new code), then the stone/orange remap that keeps older screens on-palette.
+ * Contrast figures are WCAG ratios measured against --color-paper unless noted.
+ *
+ * Roadmap: R5.02
+ */
+@source './';
+
+@theme {
+  /* ---- Type ---------------------------------------------------------------------------------------------- */
+  /* System faces only: nothing is downloaded (a wallet sends nothing off the device). */
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI Variable Text', 'Segoe UI', Roboto,
+    'Helvetica Neue', Arial, sans-serif;
+  /* The voice for amounts and page titles. Iowan (Apple), Palatino (Windows), Noto Serif (Android). */
+  --font-serif:
+    'Iowan Old Style', 'Palatino Linotype', Palatino, 'Book Antiqua', 'URW Palladio L', P052,
+    'Noto Serif', Georgia, serif;
+  --font-mono:
+    ui-monospace, 'SF Mono', SFMono-Regular, 'Cascadia Mono', 'Segoe UI Mono', Menlo, Consolas,
+    'Roboto Mono', monospace;
+
+  --text-label: 0.6875rem; /* 11px small caps labels: "BALANCE", "PAID TO" */
+  --text-label--line-height: 1rem;
+  --text-label--letter-spacing: 0.08em;
+  --text-fine: 0.8125rem; /* 13px secondary lines, metadata */
+  --text-fine--line-height: 1.25rem;
+  --text-body: 0.9375rem; /* 15px default UI text */
+  --text-body--line-height: 1.5rem;
+  --text-lead: 1.0625rem; /* 17px row titles, emphasised body */
+  --text-lead--line-height: 1.5rem;
+  --text-title: 1.875rem; /* 30px page titles (serif) */
+  --text-title--line-height: 2.25rem;
+  --text-title--letter-spacing: -0.015em;
+  --text-figure: 2.75rem; /* 44px balance, approval amount (serif) */
+  --text-figure--line-height: 1;
+  --text-figure--letter-spacing: -0.025em;
+
+  /* ---- Colour -------------------------------------------------------------------------------------------- */
+  --color-paper: #f4efe6; /* app background, warm unbleached stock */
+  --color-paper-raised: #fbf8f2; /* cards, sheets */
+  --color-paper-sunk: #ece6da; /* wells, inputs at rest, meter track */
+  --color-ink: #1b1916; /* 15.3:1 primary text */
+  --color-ink-2: #4b463e; /* 8.2:1 secondary text */
+  --color-ink-3: #6b6458; /* 5.1:1 tertiary text, currency codes (still AA) */
+  --color-rule: #dcd3c3; /* hairlines between rows, card borders */
+  --color-rule-strong: #bfb39f; /* control borders, meter ticks */
+
+  /* One accent: oxidised copper, the colour of an old penny. Actions, the active tab, the meter fill. */
+  --color-accent: #8f4020; /* 6.3:1 on paper; white on it 7.2:1 */
+  --color-accent-strong: #7a3116; /* hover/pressed */
+  --color-accent-wash: #f1e2d4; /* selection, quiet highlight */
+  --color-on-accent: #fffaf4;
+
+  /* Status: used for words and small marks only, never as big fills. */
+  --color-positive: #2e6a43;
+  --color-positive-wash: #e3ecdf;
+  --color-caution: #8a5800;
+  --color-caution-wash: #f5e7c8;
+  --color-danger: #a12a1f;
+  --color-danger-wash: #f6e0da;
+  --color-danger-strong: #8a2219; /* hover/pressed on the danger confirm button */
+  --color-signal: #e9b44c; /* the testnet mark on the ink banner, 9.3:1 on ink */
+
+  /* Bridge: older screens use stone/orange utilities; these map them onto the palette above. */
+  --color-stone-50: #f4efe6;
+  --color-stone-100: #ece6da;
+  --color-stone-200: #dcd3c3;
+  --color-stone-300: #bfb39f;
+  --color-stone-400: #8f8472;
+  --color-stone-500: #6b6458;
+  --color-stone-600: #5a544a;
+  --color-stone-700: #4b463e;
+  --color-stone-800: #2f2b26;
+  --color-stone-900: #1b1916;
+  --color-stone-950: #12100e;
+  --color-orange-50: #f8ede3;
+  --color-orange-100: #f1e2d4;
+  --color-orange-200: #e5c4a8;
+  --color-orange-300: #d29d77;
+  --color-orange-400: #bb7548;
+  --color-orange-500: #a85a2e;
+  --color-orange-600: #9c4a24;
+  --color-orange-700: #8f4020;
+  --color-orange-800: #7a3116;
+  --color-orange-900: #5f2511;
+  --color-orange-950: #3a160a;
+
+  /* ---- Shape and depth ----------------------------------------------------------------------------------- */
+  /* Three radii only. */
+  --radius-control: 0.5rem; /* buttons, inputs, chips */
+  --radius-card: 0.875rem; /* cards, sheets */
+  --radius-pill: 999px; /* tab indicator, avatar-like marks only */
+  /* One elevation recipe, for things that float above the page (sheet, bottom bar). Cards use a hairline. */
+  --shadow-float:
+    0 1px 0 rgb(27 25 22 / 0.04), 0 12px 32px -12px rgb(27 25 22 / 0.28),
+    0 2px 6px -2px rgb(27 25 22 / 0.08);
+  --shadow-press: inset 0 1px 0 rgb(255 255 255 / 0.14), 0 1px 1px rgb(27 25 22 / 0.18);
+
+  /* ---- Motion -------------------------------------------------------------------------------------------- */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1); /* quint-like: arrivals, the default */
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1); /* moves between two resting places */
+  --ease-in: cubic-bezier(0.55, 0, 1, 0.45); /* exits only */
+  --duration-instant: 90ms; /* press feedback */
+  --duration-quick: 160ms; /* hover, colour, small state changes */
+  --duration-settle: 280ms; /* page enter, meter fill start */
+  --duration-sheet: 360ms; /* approval sheet arrival */
+  --duration-meter: 700ms; /* cap meter fill */
+
+  --animate-page-in: page-in var(--duration-settle) var(--ease-out) backwards;
+  --animate-fade-in: fade-in var(--duration-settle) var(--ease-out) backwards;
+  --animate-sheet-up: sheet-up var(--duration-sheet) var(--ease-out) backwards;
+  --animate-sheet-pop: sheet-pop var(--duration-sheet) var(--ease-out) backwards;
+  --animate-meter-fill: meter-fill var(--duration-meter) var(--ease-out) backwards;
+  /* A state that replaces another (Checking → Paying → Paid): a short fade and 2px settle, once. */
+  --animate-swap: swap var(--duration-quick) var(--ease-out) backwards;
+  /* The success tick draws itself once (paths need pathLength="1"). */
+  --animate-draw: draw 520ms var(--ease-out) 120ms backwards;
+  /* Skeletons appear only if loading takes a moment, so fast reads never flash a placeholder. */
+  --animate-skeleton: fade-in var(--duration-settle) var(--ease-out) 300ms backwards;
+
+  @keyframes swap {
+    from {
+      opacity: 0;
+      transform: translateY(2px);
+    }
+  }
+  @keyframes draw {
+    from {
+      stroke-dashoffset: 1;
+    }
+  }
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(4px);
+    }
+  }
+
+  @keyframes page-in {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+  }
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes sheet-up {
+    from {
+      transform: translateY(100%);
+    }
+  }
+  @keyframes sheet-pop {
+    from {
+      opacity: 0;
+      transform: translateY(12px) scale(0.985);
+    }
+  }
+  @keyframes meter-fill {
+    from {
+      transform: scaleX(0);
+    }
+  }
+}
+
+/* ---- Base ---------------------------------------------------------------------------------------------- */
+@layer base {
+  :root {
+    color-scheme: light;
+    background-color: var(--color-paper);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: 100%;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    -webkit-tap-highlight-color: transparent;
+    accent-color: var(--color-accent);
+    caret-color: var(--color-accent);
+    scrollbar-color: var(--color-rule-strong) transparent;
+  }
+  body {
+    min-height: 100dvh;
+    font-size: var(--text-body);
+    background-color: var(--color-paper);
+  }
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+  p {
+    text-wrap: pretty;
+  }
+  /* Every figure lines up in columns; amounts never jitter as they change. */
+  :where(.tabular-nums, table, dl, [role='meter']) {
+    font-variant-numeric: tabular-nums lining-nums;
+  }
+  ::selection {
+    background: var(--color-accent-wash);
+    color: var(--color-ink);
+  }
+  a {
+    text-underline-offset: 0.2em;
+    text-decoration-thickness: 1px;
+  }
+  a:hover {
+    text-decoration-thickness: 2px;
+  }
+  /* One focus ring everywhere: copper, offset from the shape, only for keyboard users. */
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+    border-radius: 2px;
+  }
+  [role='dialog']:focus-visible {
+    outline: none;
+  }
+  input[type='checkbox'] {
+    accent-color: var(--color-accent);
+  }
+  button,
+  [role='button'] {
+    touch-action: manipulation;
+  }
+}
+
+/* ---- Components (shared recipes; see docs/design.md "Recipes") ------------------------------------------ */
+@layer components {
+  /* Small caps data label: "Balance", "Paid to". Not an eyebrow above headings. */
+  .label {
+    font-size: var(--text-label);
+    line-height: var(--text-label--line-height);
+    letter-spacing: var(--text-label--letter-spacing);
+    text-transform: uppercase;
+    font-weight: 600;
+    color: var(--color-ink-3);
+  }
+  /* The serif figure for money and page titles. */
+  .figure {
+    font-family: var(--font-serif);
+    font-variant-numeric: lining-nums tabular-nums;
+    font-weight: 500;
+  }
+  .card {
+    background: var(--color-paper-raised);
+    border: 1px solid var(--color-rule);
+    border-radius: var(--radius-card);
+  }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 2.75rem; /* 44px touch target */
+    padding-inline: 1.125rem;
+    border-radius: var(--radius-control);
+    font-weight: 600;
+    font-size: var(--text-body);
+    line-height: 1;
+    transition:
+      background-color var(--duration-quick) var(--ease-out),
+      border-color var(--duration-quick) var(--ease-out),
+      transform var(--duration-instant) var(--ease-out);
+  }
+  .btn:active:not(:disabled) {
+    transform: translateY(1px) scale(0.99);
+  }
+  .btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  .btn-primary {
+    background: var(--color-accent);
+    color: var(--color-on-accent);
+    box-shadow: var(--shadow-press);
+  }
+  .btn-primary:hover:not(:disabled) {
+    background: var(--color-accent-strong);
+  }
+  .btn-secondary {
+    background: var(--color-paper-raised);
+    color: var(--color-ink);
+    border: 1px solid var(--color-rule-strong);
+  }
+  .btn-secondary:hover:not(:disabled) {
+    background: var(--color-paper-sunk);
+  }
+  .btn-quiet {
+    color: var(--color-accent);
+    padding-inline: 0.5rem;
+  }
+  .btn-quiet:hover:not(:disabled) {
+    background: var(--color-accent-wash);
+  }
+  .field {
+    display: block;
+    width: 100%;
+    min-height: 2.75rem;
+    padding: 0.5rem 0.75rem;
+    background: var(--color-paper-raised);
+    border: 1px solid var(--color-rule-strong);
+    border-radius: var(--radius-control);
+    color: var(--color-ink);
+    transition: border-color var(--duration-quick) var(--ease-out);
+  }
+  .field:hover {
+    border-color: var(--color-ink-3);
+  }
+  .field::placeholder {
+    color: var(--color-ink-3);
+  }
+  .field[aria-invalid='true'] {
+    border-color: var(--color-danger);
+  }
+  /* Destructive confirm (Revoke, Clear history): only inside an explicit "are you sure" group. */
+  .btn-danger {
+    background: var(--color-danger);
+    color: var(--color-on-accent);
+    box-shadow: var(--shadow-press);
+  }
+  .btn-danger:hover:not(:disabled) {
+    background: var(--color-danger-strong);
+  }
+  /* Inline text action in danger ink ("Revoke…"): a quiet button, never a filled one, until confirmed. */
+  .btn-quiet-danger {
+    color: var(--color-danger);
+    padding-inline: 0.5rem;
+  }
+  .btn-quiet-danger:hover:not(:disabled) {
+    background: var(--color-danger-wash);
+  }
+  /* Rows separated by hairlines, like a ledger page. */
+  .ledger > * + * {
+    border-top: 1px solid var(--color-rule);
+  }
+  /* Rows of a list arrive one after another (40 ms apart, capped), once, when the list first renders. */
+  .stagger > * {
+    animation: rise var(--duration-settle) var(--ease-out) backwards;
+  }
+  .stagger > :nth-child(2) {
+    animation-delay: 40ms;
+  }
+  .stagger > :nth-child(3) {
+    animation-delay: 80ms;
+  }
+  .stagger > :nth-child(4) {
+    animation-delay: 120ms;
+  }
+  .stagger > :nth-child(5) {
+    animation-delay: 160ms;
+  }
+  .stagger > :nth-child(n + 6) {
+    animation-delay: 200ms;
+  }
+  /* A placeholder block in the shape of what's loading. Static (nothing loops), announced by the caller. */
+  .skeleton {
+    display: block;
+    border-radius: 4px;
+    background: var(--color-paper-sunk);
+    animation: var(--animate-skeleton);
+  }
+  /* A boxed message: wash background, control radius, no coloured side border. */
+  .notice {
+    border-radius: var(--radius-control);
+    padding: 0.75rem 1rem;
+    font-size: var(--text-fine);
+    line-height: var(--text-fine--line-height);
+  }
+}
+
+/* ---- Reduced motion: everything that moves for show stops; state changes stay instant. ---------------- */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    scroll-behavior: auto !important;
+  }
+}
