@@ -43,6 +43,7 @@ export {
   type WalletReader,
 } from './wallet/wallet-service.js';
 export type { SpendingLimitData } from './wallet/cap-usage.js';
+export { parseSpendingLimitData, rpcChainIo, type RpcChainOptions } from './wallet/rpc-chain.js';
 export {
   createPasskeyKit,
   createPasskeyWallet,
