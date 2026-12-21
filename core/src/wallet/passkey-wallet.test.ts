@@ -1,8 +1,15 @@
+import { Keypair, StrKey } from '@stellar/stellar-sdk';
 import { SmartAccountErrorCode, WebAuthnError, type SmartAccountKit } from 'smart-account-kit';
 import { describe, expect, it, vi } from 'vitest';
 import { PennyError } from '../errors.js';
-import type { WalletRecord } from '../types.js';
-import { createPasskeyWallet, type OnboardingKit } from './passkey-wallet.js';
+import type { OnChainRule } from '../pairing/pairing.js';
+import type { KeyStore } from '../storage/types.js';
+import type { DeviceKey, WalletRecord } from '../types.js';
+import {
+  createPasskeyWallet,
+  type OnboardingKit,
+  type PasskeyWalletDeps,
+} from './passkey-wallet.js';
 
 // The real kit must fit the seam (compile-time check).
 const _fits = (kit: SmartAccountKit): OnboardingKit => kit;
@@ -10,23 +17,39 @@ void _fits;
 
 const CONTRACT = 'CD6V3XROGIJSNCVNI2HHZK5MCEM26PV2YUZLP7GVI5TXYJUGUGG46DOP';
 const HASH = 'a'.repeat(64);
+const CONFIG = {
+  usdcSac: 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
+  ed25519Verifier: 'CAAVTMCBXEIBPR64EAASKFXERVPYFZA2JYP5A3BG6PESWEFUJX5IHKN4',
+  spendingLimitPolicy: 'CC3CEYQAP6NPNFIYSWL5MVZRCPJZGWX4XO7WDEJOUVGO2FZX5OONYPA5',
+};
+const WALLET: WalletRecord = {
+  contractId: CONTRACT,
+  credentialId: 'cred-1',
+  network: 'stellar:testnet',
+  label: 'Ada',
+  createdAt: 5,
+};
 
-function memoryWallet() {
-  let saved: WalletRecord | undefined;
-  return {
-    wallet: {
-      get: () => Promise.resolve(saved),
-      set: (w: WalletRecord) => {
-        saved = w;
-        return Promise.resolve();
-      },
-    },
-    saved: () => saved,
+function harness(over: Partial<OnboardingKit> = {}, opts: { wallet?: WalletRecord } = {}) {
+  let wallet = opts.wallet;
+  const devices: DeviceKey[] = [];
+  const keys = new Map<string, string>();
+  const keyStore: KeyStore = {
+    generate: vi.fn((id: string) => {
+      const pk = Keypair.random().publicKey();
+      keys.set(id, pk);
+      return Promise.resolve({ publicKey: pk });
+    }),
+    sign: () => Promise.reject(new Error('not used')),
+    remove: vi.fn((id: string) => {
+      keys.delete(id);
+      return Promise.resolve();
+    }),
   };
-}
-
-function kit(over: Partial<OnboardingKit> = {}): OnboardingKit {
-  return {
+  // The on-chain rule the fake chain "stores" for whatever key was last added.
+  let lastRule: OnChainRule | undefined;
+  const kit: OnboardingKit = {
+    contractId: CONTRACT,
     createWallet: vi.fn(() =>
       Promise.resolve({
         rawResponse: {} as never,
@@ -37,8 +60,51 @@ function kit(over: Partial<OnboardingKit> = {}): OnboardingKit {
       }),
     ),
     connectWallet: vi.fn(() => Promise.resolve({ credentialId: 'cred-1', contractId: CONTRACT })),
+    rules: {
+      add: vi.fn((_ctx, _name, signers: unknown[]) => {
+        const signer = signers[0] as { tag: string; values: unknown[] };
+        lastRule = {
+          id: 7,
+          context_type: { tag: 'CallContract', values: [CONFIG.usdcSac] },
+          signers: [{ tag: signer.tag, values: signer.values }],
+          policies: [CONFIG.spendingLimitPolicy],
+        };
+        return Promise.resolve({ result: { id: 7 } });
+      }),
+      get: vi.fn(() =>
+        lastRule === undefined
+          ? Promise.reject(new Error('no rule'))
+          : Promise.resolve({ result: lastRule }),
+      ),
+    },
+    convertPolicyParams: vi.fn((_t, p: unknown) => p),
+    signAndSubmitAdmin: vi.fn(() => Promise.resolve({ success: true as const, hash: HASH })),
     ...over,
   };
+  const deps: PasskeyWalletDeps = {
+    kit,
+    keyStore,
+    config: CONFIG,
+    now: () => 1000,
+    newId: () => 'abc123',
+    store: {
+      wallet: {
+        get: () => Promise.resolve(wallet),
+        set: (w) => {
+          wallet = w;
+          return Promise.resolve();
+        },
+      },
+      devices: {
+        put: (d) => {
+          devices.push(d);
+          return Promise.resolve();
+        },
+        list: () => Promise.resolve(devices),
+      },
+    },
+  };
+  return { deps, kit, keyStore, keys, devices, saved: () => wallet };
 }
 
 const rejects = async (p: Promise<unknown>, code: string) => {
@@ -50,29 +116,21 @@ const rejects = async (p: Promise<unknown>, code: string) => {
   expect((err as PennyError).code).toBe(code);
 };
 
-describe('createPasskeyWallet', () => {
-  it('create: deploys with autoSubmit, saves the wallet, returns the deploy tx', async () => {
-    const store = memoryWallet();
-    const k = kit();
-    const out = await createPasskeyWallet({ kit: k, store, now: () => 1000 }).create('  Ada  ');
-    expect(k.createWallet).toHaveBeenCalledWith('Penny', 'Ada', { autoSubmit: true });
+describe('create', () => {
+  it('deploys with autoSubmit, saves the wallet, returns the deploy tx', async () => {
+    const h = harness();
+    const out = await createPasskeyWallet(h.deps).create('  Ada  ');
+    expect(h.kit.createWallet).toHaveBeenCalledWith('Penny', 'Ada', { autoSubmit: true });
     expect(out.deployTx).toBe(HASH);
-    expect(store.saved()).toEqual({
-      contractId: CONTRACT,
-      credentialId: 'cred-1',
-      network: 'stellar:testnet',
-      label: 'Ada',
-      createdAt: 1000,
-    });
+    expect(h.saved()).toEqual({ ...WALLET, createdAt: 1000 });
   });
 
-  it('create: a failed or missing deploy saves nothing', async () => {
+  it('a failed or missing deploy saves nothing', async () => {
     for (const submitResult of [
       undefined,
       { success: false as const, error: new Error('relay refused') as never },
     ]) {
-      const store = memoryWallet();
-      const k = kit({
+      const h = harness({
         createWallet: () =>
           Promise.resolve({
             rawResponse: {} as never,
@@ -82,30 +140,23 @@ describe('createPasskeyWallet', () => {
             ...(submitResult === undefined ? {} : { submitResult }),
           }),
       });
-      await rejects(
-        createPasskeyWallet({ kit: k, store, now: () => 1 }).create('Ada'),
-        'SETTLEMENT_FAILED',
-      );
-      expect(store.saved()).toBeUndefined();
+      await rejects(createPasskeyWallet(h.deps).create('Ada'), 'SETTLEMENT_FAILED');
+      expect(h.saved()).toBeUndefined();
     }
   });
 
-  it('create: a cancelled passkey prompt is USER_REJECTED; other errors are NETWORK_ERROR', async () => {
+  it('a cancelled prompt is USER_REJECTED; other errors are NETWORK_ERROR', async () => {
     const cancelled = Object.assign(new Error('cancelled'), { name: 'NotAllowedError' });
     await rejects(
-      createPasskeyWallet({
-        kit: kit({ createWallet: () => Promise.reject(cancelled) }),
-        store: memoryWallet(),
-        now: () => 1,
-      }).create('Ada'),
+      createPasskeyWallet(harness({ createWallet: () => Promise.reject(cancelled) }).deps).create(
+        'Ada',
+      ),
       'USER_REJECTED',
     );
     await rejects(
-      createPasskeyWallet({
-        kit: kit({ createWallet: () => Promise.reject(new TypeError('fetch failed')) }),
-        store: memoryWallet(),
-        now: () => 1,
-      }).create('Ada'),
+      createPasskeyWallet(
+        harness({ createWallet: () => Promise.reject(new TypeError('fetch failed')) }).deps,
+      ).create('Ada'),
       'NETWORK_ERROR',
     );
   });
@@ -114,47 +165,148 @@ describe('createPasskeyWallet', () => {
     [SmartAccountErrorCode.WEBAUTHN_CANCELLED, 'USER_REJECTED'],
     [SmartAccountErrorCode.WEBAUTHN_NOT_SUPPORTED, 'INVALID_REQUEST'],
     [SmartAccountErrorCode.WEBAUTHN_REGISTRATION_FAILED, 'SIGNING_FAILED'],
-  ] as const)('create: kit WebAuthnError %s becomes %s', async (kitCode, pennyCode) => {
-    const k = kit({ createWallet: () => Promise.reject(new WebAuthnError('passkey', kitCode)) });
-    await rejects(
-      createPasskeyWallet({ kit: k, store: memoryWallet(), now: () => 1 }).create('Ada'),
-      pennyCode,
-    );
+  ] as const)('kit WebAuthnError %s becomes %s', async (kitCode, pennyCode) => {
+    const h = harness({
+      createWallet: () => Promise.reject(new WebAuthnError('passkey', kitCode)),
+    });
+    await rejects(createPasskeyWallet(h.deps).create('Ada'), pennyCode);
   });
 
-  it('create: rejects an empty or too long name before any prompt', async () => {
-    const k = kit();
-    const w = createPasskeyWallet({ kit: k, store: memoryWallet(), now: () => 1 });
+  it('rejects an empty or too long name before any prompt', async () => {
+    const h = harness();
+    const w = createPasskeyWallet(h.deps);
     await rejects(w.create('   '), 'INVALID_REQUEST');
     await rejects(w.create('x'.repeat(65)), 'INVALID_REQUEST');
-    expect(k.createWallet).not.toHaveBeenCalled();
+    expect(h.kit.createWallet).not.toHaveBeenCalled();
   });
+});
 
-  it('connect: prompts, saves, and keeps the label of a known wallet', async () => {
-    const store = memoryWallet();
-    await store.wallet.set({
-      contractId: CONTRACT,
-      credentialId: 'cred-1',
-      network: 'stellar:testnet',
-      label: 'Ada',
-      createdAt: 5,
-    });
-    const k = kit();
-    const wallet = await createPasskeyWallet({ kit: k, store, now: () => 9 }).connect();
-    expect(k.connectWallet).toHaveBeenCalledWith({ prompt: true });
+describe('connect', () => {
+  it('prompts, saves, and keeps the label of a known wallet', async () => {
+    const h = harness({}, { wallet: WALLET });
+    const wallet = await createPasskeyWallet(h.deps).connect();
+    expect(h.kit.connectWallet).toHaveBeenCalledWith({ prompt: true });
     expect(wallet).toMatchObject({ contractId: CONTRACT, label: 'Ada', createdAt: 5 });
   });
 
-  it('connect: no wallet found is INVALID_REQUEST and saves nothing', async () => {
-    const store = memoryWallet();
+  it('no wallet found is INVALID_REQUEST and saves nothing', async () => {
+    const h = harness({ connectWallet: () => Promise.resolve(null) });
+    await rejects(createPasskeyWallet(h.deps).connect(), 'INVALID_REQUEST');
+    expect(h.saved()).toBeUndefined();
+  });
+});
+
+describe('addDevice', () => {
+  const input = { surface: 'web' as const, label: 'This browser', capPerPeriod: 50_000_000n };
+
+  it('adds the rule (USDC, this key, spending limit), checks it on-chain, saves the device', async () => {
+    const h = harness({}, { wallet: WALLET });
+    const { device, tx } = await createPasskeyWallet(h.deps).addDevice(input);
+    expect(tx).toBe(HASH);
+    expect(h.kit.rules.add).toHaveBeenCalledTimes(1);
+    const [ctx, name, signers, policies] = vi.mocked(h.kit.rules.add).mock.calls[0] ?? [];
+    expect(name).toBe('dev:web-abc123');
+    expect(name?.length).toBeLessThanOrEqual(20);
+    expect(ctx).toMatchObject({ tag: 'CallContract', values: [CONFIG.usdcSac] });
+    const pk = h.keys.get('web-abc123') ?? '';
+    expect(signers?.[0]).toMatchObject({ tag: 'External' });
+    const signerKey = (signers?.[0] as unknown as { values: unknown[] }).values[1];
+    expect(signerKey instanceof Uint8Array ? [...signerKey] : signerKey).toEqual([
+      ...StrKey.decodeEd25519PublicKey(pk),
+    ]);
+    expect([...(policies?.keys() ?? [])]).toEqual([CONFIG.spendingLimitPolicy]);
+    expect(h.kit.convertPolicyParams).toHaveBeenCalledWith('spending_limit', {
+      spending_limit: 50_000_000n,
+      period_ledgers: 17280,
+    });
+    expect(device).toEqual({
+      id: 'web-abc123',
+      contextRuleId: 7,
+      publicKey: pk,
+      surface: 'web',
+      label: 'This browser',
+      capPerPeriod: 50_000_000n,
+      periodSeconds: 86_400,
+      siteBudgetPerDay: 10_000_000n,
+      revoked: false,
+      createdAt: 1000,
+    });
+    expect(h.devices).toEqual([device]);
+  });
+
+  it('the longest surface name still fits the 20-byte rule name', async () => {
+    const h = harness({}, { wallet: WALLET });
+    await createPasskeyWallet(h.deps).addDevice({ ...input, surface: 'extension' });
+    const name = vi.mocked(h.kit.rules.add).mock.calls[0]?.[1] ?? '';
+    expect(name).toBe('dev:extension-abc123');
+    expect(name.length).toBe(20);
+  });
+
+  it('a rule that fails the on-chain check is not saved, and its key is removed', async () => {
+    const h = harness(
+      {
+        rules: {
+          add: () => Promise.resolve({ result: { id: 7 } }),
+          get: () =>
+            Promise.resolve({
+              result: {
+                id: 7,
+                context_type: { tag: 'CallContract', values: [CONFIG.usdcSac] },
+                signers: [
+                  { tag: 'External', values: [CONFIG.ed25519Verifier, new Uint8Array(32)] },
+                ],
+                policies: [CONFIG.spendingLimitPolicy],
+              },
+            }),
+        },
+      },
+      { wallet: WALLET },
+    );
+    await rejects(createPasskeyWallet(h.deps).addDevice(input), 'SIGNING_FAILED');
+    expect(h.devices).toEqual([]);
+    expect(h.keyStore.remove).toHaveBeenCalledWith('web-abc123');
+  });
+
+  it('a failed submit saves nothing and removes the key', async () => {
+    const h = harness(
+      {
+        signAndSubmitAdmin: () =>
+          Promise.resolve({ success: false as const, error: new Error('sim failed') as never }),
+      },
+      { wallet: WALLET },
+    );
+    await rejects(createPasskeyWallet(h.deps).addDevice(input), 'SETTLEMENT_FAILED');
+    expect(h.devices).toEqual([]);
+    expect(h.keys.size).toBe(0);
+  });
+
+  it('a cancelled passkey prompt is USER_REJECTED and removes the key', async () => {
+    const h = harness(
+      {
+        signAndSubmitAdmin: () =>
+          Promise.reject(new WebAuthnError('no', SmartAccountErrorCode.WEBAUTHN_CANCELLED)),
+      },
+      { wallet: WALLET },
+    );
+    await rejects(createPasskeyWallet(h.deps).addDevice(input), 'USER_REJECTED');
+    expect(h.keys.size).toBe(0);
+  });
+
+  it('needs a wallet and a positive limit, before any key or prompt', async () => {
+    const none = harness();
+    await rejects(createPasskeyWallet(none.deps).addDevice(input), 'INVALID_REQUEST');
+    const zero = harness({}, { wallet: WALLET });
     await rejects(
-      createPasskeyWallet({
-        kit: kit({ connectWallet: () => Promise.resolve(null) }),
-        store,
-        now: () => 1,
-      }).connect(),
+      createPasskeyWallet(zero.deps).addDevice({ ...input, capPerPeriod: 0n }),
       'INVALID_REQUEST',
     );
-    expect(store.saved()).toBeUndefined();
+    expect(none.keyStore.generate).not.toHaveBeenCalled();
+    expect(zero.keyStore.generate).not.toHaveBeenCalled();
+  });
+
+  it('reconnects the kit first when it holds another wallet (or none)', async () => {
+    const h = harness({ contractId: undefined }, { wallet: WALLET });
+    await createPasskeyWallet(h.deps).addDevice(input);
+    expect(h.kit.connectWallet).toHaveBeenCalledWith({ prompt: true });
   });
 });
