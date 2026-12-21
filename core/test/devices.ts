@@ -8,7 +8,7 @@ import type { DeviceKey } from '../src/types.js';
 export const DEVICE: DeviceKey = {
   id: 'dev-ext',
   contextRuleId: 2,
-  publicKey: 'GDEV',
+  publicKey: 'GAFDJKE6M6WVOE2UGX67EIIYP5HXL7625W5DIYXJTFKX7R4VQIF2YFVX',
   surface: 'extension',
   label: 'Chrome',
   capPerPeriod: 50_000_000n,

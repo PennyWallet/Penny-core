@@ -1,0 +1,175 @@
+/**
+ * createPenny wiring and the public surface of @penny/core.
+ *
+ * Roadmap: R3.17
+ */
+import { Keypair, StrKey } from '@stellar/stellar-sdk';
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
+import { describe, expect, it } from 'vitest';
+import { DEVICE } from '../test/devices.js';
+import * as core from './index.js';
+import { createDexieKeyStore, createDexieStore, PennyDb } from './storage/dexie-store.js';
+import type { ChainIo } from './penny.js';
+import type { Receipt } from './types.js';
+
+const CONFIG: core.PennyConfig = {
+  network: 'stellar:testnet',
+  rpcUrl: 'https://soroban-testnet.stellar.org',
+  usdcSac: core.TESTNET_USDC.contract,
+  usdcIssuer: core.TESTNET_USDC.issuer,
+  accountWasmHash: core.ACCOUNT_WASM_HASH_V080,
+  webauthnVerifier: StrKey.encodeContract(new Uint8Array(32).fill(1) as never),
+  ed25519Verifier: StrKey.encodeContract(new Uint8Array(32).fill(2) as never),
+  spendingLimitPolicy: StrKey.encodeContract(new Uint8Array(32).fill(3) as never),
+  relayerUrl: 'http://localhost:8787/relay',
+  pwaOrigin: 'http://localhost:5173',
+  merchantsOrigin: 'http://localhost:8787',
+};
+
+let n = 0;
+function setup(fetchImpl: typeof fetch = () => Promise.resolve(new Response('ok'))) {
+  const db = new PennyDb(`penny-${++n}`, { indexedDB: new IDBFactory(), IDBKeyRange });
+  const store = createDexieStore(db);
+  const lookups: string[] = [];
+  const chain: ChainIo = {
+    reader: {
+      usdcBalance: () => Promise.resolve({ amount: 0n, ledger: 1 }),
+      spendingLimitData: () => Promise.reject(new Error('unused')),
+      latestLedger: () => Promise.resolve(1),
+    },
+    rules: { getRule: () => Promise.resolve(undefined) },
+    clock: { recentCloses: () => Promise.resolve([]) },
+    lookup: (r) => (lookups.push(r.id), Promise.resolve({ status: 'settled', txHash: 'tx' })),
+  };
+  const penny = core.createPenny(
+    {
+      store,
+      keyStore: createDexieKeyStore(db),
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+      now: () => 1_000,
+      openUrl: () => {},
+      fetch: fetchImpl,
+    },
+    CONFIG,
+    chain,
+  );
+  return { penny, store, lookups };
+}
+const approver = { ask: () => Promise.resolve({ approved: false } as const) };
+
+describe('createPenny', () => {
+  it('refuses to pay before a wallet is set up, and on a surface that is not paired', async () => {
+    const { penny, store } = setup();
+    await expect(
+      penny.fetch('https://x.test', undefined, { approver, surface: 'extension' }),
+    ).rejects.toMatchObject({
+      code: 'INVALID_REQUEST',
+    });
+    await store.wallet.set({
+      contractId: 'CWALLET',
+      network: 'stellar:testnet',
+      label: 'Me',
+      createdAt: 0,
+    });
+    await store.devices.put({ ...DEVICE, surface: 'web' });
+    await store.devices.put({ ...DEVICE, id: 'old-ext', revoked: true });
+    await expect(
+      penny.fetch('https://x.test', undefined, { approver, surface: 'extension' }),
+    ).rejects.toMatchObject({
+      code: 'DEVICE_REVOKED',
+    });
+  });
+
+  it('passes non-402 responses through once paired', async () => {
+    const { penny, store } = setup(() => Promise.resolve(new Response('free page')));
+    await store.wallet.set({
+      contractId: 'CWALLET',
+      network: 'stellar:testnet',
+      label: 'Me',
+      createdAt: 0,
+    });
+    await store.devices.put(DEVICE);
+    const res = await penny.fetch('https://x.test', undefined, { approver, surface: 'extension' });
+    expect(await res.text()).toBe('free page');
+  });
+
+  it('builds pairing links on the configured PWA origin and verifies against the chain', async () => {
+    const { penny } = setup();
+    const pk = Keypair.random().publicKey();
+    const url = penny.pairing.approveUrl({
+      publicKey: pk,
+      label: 'Chrome',
+      surface: 'extension',
+      capUsdc: '50000000',
+    });
+    expect(url.startsWith('http://localhost:5173/approve#')).toBe(true);
+    expect(await penny.pairing.code(pk)).toMatch(/^[A-Z2-7]{6}$/);
+    expect(await penny.pairing.verify({ contractId: CONFIG.usdcSac, ruleId: 1 }, pk)).toEqual({
+      ok: false,
+      reason: 'rule not found',
+    });
+  });
+
+  it('reconciles in-flight receipts on startup through the chain lookup', async () => {
+    const { penny, store, lookups } = setup();
+    const signed = {
+      requestId: 'r1',
+      authEntriesXdr: [],
+      retryHeaders: {},
+      deviceId: DEVICE.id,
+      signedAt: 1,
+      expiresAtLedger: 1,
+    };
+    const r = {
+      id: 'r1',
+      status: 'submitted',
+      protocol: 'x402',
+      origin: 'https://x.test',
+      displayDomain: 'x.test',
+      resourcePath: '/a',
+      asset: { code: 'USDC', contract: CONFIG.usdcSac },
+      amount: 1n,
+      payTo: 'GM',
+      signed,
+      deviceId: DEVICE.id,
+      surface: 'extension',
+      createdAt: 1,
+    } as Receipt;
+    await store.receipts.put(r);
+    expect((await penny.receipts.reconcile()).map((x) => x.status)).toEqual(['settled']);
+    expect(lookups).toEqual(['r1']);
+    expect((await penny.receipts.list())[0]?.txHash).toBe('tx');
+  });
+});
+
+describe('public API (index.ts)', () => {
+  it('exports the entry point, config, storage and chain helpers', () => {
+    for (const name of [
+      'createPenny',
+      'parseConfig',
+      'createDexieStore',
+      'createDexieKeyStore',
+      'rpcChainReader',
+      'rpcLedgerClock',
+      'parseApproveFragment',
+      'parseAmount',
+      'serializeAmount',
+      'PennyError',
+    ]) {
+      expect(typeof (core as Record<string, unknown>)[name]).toBe('function');
+    }
+  });
+
+  it('keeps decision, signing and protocol internals private', () => {
+    for (const name of [
+      'decide',
+      'pennyFetch',
+      'createDeviceSigner',
+      'createX402Adapter',
+      'transition',
+      'expiryLedger',
+    ]) {
+      expect((core as Record<string, unknown>)[name]).toBeUndefined();
+    }
+  });
+});
