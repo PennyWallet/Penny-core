@@ -1,20 +1,25 @@
 /**
  * One receipt: site, path, amount, status, and an explorer link once there is a transaction.
  * Merchant-controlled text (domain, path) is rendered as plain text, never HTML (Constraints.md §3.2).
+ * A ledger line: hairline-separated by the parent list, status as a word with a small mark, not a pill.
  *
  * Roadmap: R5.02 · Req: H1, H2
  */
 import type { Receipt, ReceiptStatus } from '@penny/core';
 import { Money } from './Money.js';
 
-const STATUS: Record<ReceiptStatus, { text: string; tone: string }> = {
-  queued: { text: 'Waiting', tone: 'bg-stone-100 text-stone-700' },
-  signing: { text: 'Signing', tone: 'bg-stone-100 text-stone-700' },
-  submitted: { text: 'Sent', tone: 'bg-sky-100 text-sky-800' },
-  settled: { text: 'Paid', tone: 'bg-emerald-100 text-emerald-800' },
-  paid_not_delivered: { text: 'Paid, not delivered', tone: 'bg-amber-100 text-amber-900' },
-  failed: { text: 'Failed', tone: 'bg-red-100 text-red-800' },
-  unknown: { text: 'Checking', tone: 'bg-stone-100 text-stone-700' },
+const STATUS: Record<ReceiptStatus, { text: string; tone: string; mark: string }> = {
+  queued: { text: 'Waiting', tone: 'text-ink-3', mark: 'border border-ink-3' },
+  signing: { text: 'Signing', tone: 'text-ink-3', mark: 'border border-ink-3' },
+  submitted: { text: 'Sent', tone: 'text-ink-2', mark: 'bg-ink-2' },
+  settled: { text: 'Paid', tone: 'text-positive', mark: 'bg-positive' },
+  paid_not_delivered: {
+    text: 'Paid, not delivered',
+    tone: 'text-caution',
+    mark: 'bg-caution',
+  },
+  failed: { text: 'Failed', tone: 'text-danger', mark: 'bg-danger' },
+  unknown: { text: 'Checking', tone: 'text-ink-3', mark: 'border border-ink-3' },
 };
 
 export function ReceiptRow({
@@ -31,11 +36,14 @@ export function ReceiptRow({
 }) {
   const status = STATUS[receipt.status] ?? STATUS.unknown;
   return (
-    <li className="flex items-center justify-between gap-3 py-2.5">
-      <div className="min-w-0">
-        <p className="truncate font-medium">{receipt.displayDomain}</p>
-        <p className="truncate text-xs text-stone-500">
-          {receipt.resourcePath} · {when}
+    <li className="flex items-start justify-between gap-4 py-3.5">
+      <div className="min-w-0 space-y-0.5">
+        <p className="truncate text-lead font-semibold text-ink">{receipt.displayDomain}</p>
+        <p className="truncate font-mono text-[0.75rem] leading-5 text-ink-3">
+          {receipt.resourcePath}
+        </p>
+        <p className="text-fine text-ink-3">
+          {when}
           {receipt.txHash !== undefined && (
             <>
               {' · '}
@@ -43,7 +51,7 @@ export function ReceiptRow({
                 href={explorerTxUrl(receipt.txHash)}
                 target="_blank"
                 rel="noreferrer"
-                className="underline"
+                className="text-accent underline decoration-accent/40 hover:decoration-accent"
               >
                 transaction
               </a>
@@ -52,8 +60,11 @@ export function ReceiptRow({
         </p>
       </div>
       <div className="flex shrink-0 flex-col items-end gap-1">
-        <Money value={amountLabel} className="text-sm font-medium" />
-        <span className={`rounded px-1.5 py-0.5 text-xs ${status.tone}`}>{status.text}</span>
+        <Money value={amountLabel} className="figure text-lead text-ink" />
+        <span className={`flex items-center gap-1.5 text-fine font-medium ${status.tone}`}>
+          <span aria-hidden="true" className={`size-1.5 rotate-45 ${status.mark}`} />
+          {status.text}
+        </span>
       </div>
     </li>
   );

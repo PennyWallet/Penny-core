@@ -1,6 +1,7 @@
 /**
  * Spent / cap for one device today, with an 'estimated' label when the numbers come from local receipts
  * instead of the chain (B9). Amount labels are formatted by the caller; the bar uses the raw bigints.
+ * Drawn as a ruler (square ends, quarter ticks), not a rounded pill: it measures money against a limit.
  *
  * Roadmap: R5.02 · Req: L3
  */
@@ -11,6 +12,8 @@ export function spentPerMille(spent: bigint, cap: bigint): number {
   const pm = (spent * 1000n) / cap;
   return pm < 0n ? 0 : pm > 1000n ? 1000 : Number(pm);
 }
+
+const TICKS = [250, 500, 750] as const;
 
 export function CapMeter({
   label,
@@ -30,15 +33,15 @@ export function CapMeter({
   resetsLabel?: string;
 }) {
   const pm = spentPerMille(spent, cap);
-  const tone = pm >= 1000 ? 'bg-red-600' : pm >= 800 ? 'bg-amber-500' : 'bg-orange-700';
+  const tone = pm >= 1000 ? 'bg-danger' : pm >= 800 ? 'bg-caution' : 'bg-accent';
   return (
-    <div className="space-y-1.5">
-      <div className="flex items-baseline justify-between gap-2 text-sm">
-        <span className="font-medium">{label}</span>
-        <span className="tabular-nums text-stone-600">
-          {spentLabel} of {capLabel} USDC today
+    <div className="space-y-2.5">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <span className="text-body font-semibold text-ink">{label}</span>
+        <span className="text-fine text-ink-2 tabular-nums">
+          <span className="font-semibold text-ink">{spentLabel}</span> of {capLabel} USDC today
           {estimated && (
-            <span className="ml-1.5 rounded bg-stone-200 px-1.5 py-0.5 text-xs text-stone-700">
+            <span className="ml-2 rounded-control border border-rule-strong px-1.5 py-px text-[0.6875rem] font-semibold tracking-[0.06em] text-ink-2 uppercase">
               estimated
             </span>
           )}
@@ -50,11 +53,22 @@ export function CapMeter({
         aria-valuemin={0}
         aria-valuemax={1000}
         aria-valuenow={pm}
-        className="h-2 overflow-hidden rounded-full bg-stone-200"
+        className="relative h-2 overflow-hidden bg-paper-sunk shadow-[inset_0_0_0_1px_var(--color-rule)]"
       >
-        <div className={`h-full ${tone}`} style={{ width: `${pm / 10}%` }} />
+        <div
+          className={`animate-meter-fill h-full origin-left ${tone} transition-[width] duration-(--duration-meter) ease-(--ease-out)`}
+          style={{ width: `${pm / 10}%` }}
+        />
+        {TICKS.map((t) => (
+          <span
+            key={t}
+            aria-hidden="true"
+            className="absolute inset-y-0 w-px bg-paper-raised/80"
+            style={{ left: `${t / 10}%` }}
+          />
+        ))}
       </div>
-      {resetsLabel !== undefined && <p className="text-xs text-stone-500">{resetsLabel}</p>}
+      {resetsLabel !== undefined && <p className="text-fine text-ink-3">{resetsLabel}</p>}
     </div>
   );
 }
