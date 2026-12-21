@@ -8,6 +8,9 @@
 import type { ProtocolAdapter } from './types.js';
 import { notImplemented } from '../errors.js';
 
-export function detectProtocol(_res: Response, _adapters: readonly ProtocolAdapter[]): ProtocolAdapter {
+export function detectProtocol(
+  _res: Response,
+  _adapters: readonly ProtocolAdapter[],
+): ProtocolAdapter {
   return notImplemented('R3.05');
 }

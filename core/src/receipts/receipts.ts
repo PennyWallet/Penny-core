@@ -18,6 +18,11 @@ export const RECEIPT_TRANSITIONS: Readonly<Record<ReceiptStatus, readonly Receip
   failed: [],
 };
 
-export const IN_FLIGHT_STATUSES: readonly ReceiptStatus[] = ['queued', 'signing', 'submitted', 'unknown'];
+export const IN_FLIGHT_STATUSES: readonly ReceiptStatus[] = [
+  'queued',
+  'signing',
+  'submitted',
+  'unknown',
+];
 
 // TODO(R3.12): transition(), reconcileOnStartup()
