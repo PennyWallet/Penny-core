@@ -1,14 +1,178 @@
 /**
- * Test plan as it.todo entries. Replace each todo with a real test.
+ * Pairing: code, approve URL fragment, and on-chain verification against a fake rule reader.
  *
- * Roadmap: R3.16 · Status: scaffold.
+ * Roadmap: R3.16
  */
-import { describe, it } from 'vitest';
+import { Keypair, StrKey } from '@stellar/stellar-sdk';
+import { describe, expect, it } from 'vitest';
+import { TESTNET_USDC } from '../config/networks.js';
+import {
+  approveUrl,
+  pairingCode,
+  parseApproveFragment,
+  verifyPairing,
+  type OnChainRule,
+  type PairingRequest,
+} from './pairing.js';
 
-describe('pairing', () => {
-  it.todo('pairing code is 6 characters and stable for a key');
-  it.todo('different keys give different codes');
-  it.todo('approve URL carries data only in the fragment');
-  it.todo('verifyPairing rejects a callback whose rule has a different signer');
-  it.todo('verifyPairing rejects a missing rule');
+const device = Keypair.random();
+const attacker = Keypair.random();
+const VERIFIER = StrKey.encodeContract(new Uint8Array(32).fill(9) as never);
+const POLICY = StrKey.encodeContract(new Uint8Array(32).fill(5) as never);
+const WALLET = StrKey.encodeContract(new Uint8Array(32).fill(7) as never);
+const expected = {
+  publicKey: device.publicKey(),
+  ed25519Verifier: VERIFIER,
+  usdcContract: TESTNET_USDC.contract,
+  spendingLimitPolicy: POLICY,
+};
+
+const goodRule = (over: Partial<OnChainRule> = {}): OnChainRule => ({
+  id: 3,
+  context_type: { tag: 'CallContract', values: [TESTNET_USDC.contract] },
+  signers: [{ tag: 'External', values: [VERIFIER, new Uint8Array(device.rawPublicKey())] }],
+  policies: [POLICY],
+  ...over,
+});
+const reader = (rule: OnChainRule | undefined) => ({
+  getRule: (contractId: string, ruleId: number) => {
+    expect(contractId).toBe(WALLET);
+    return Promise.resolve(rule && rule.id === ruleId ? rule : undefined);
+  },
+});
+
+describe('pairing code', () => {
+  it('is 6 base32 characters and stable for a key', async () => {
+    const code = await pairingCode(device.publicKey());
+    expect(code).toMatch(/^[A-Z2-7]{6}$/);
+    expect(await pairingCode(device.publicKey())).toBe(code);
+  });
+
+  it('differs between keys', async () => {
+    const codes = new Set(
+      await Promise.all(
+        Array.from({ length: 20 }, () => pairingCode(Keypair.random().publicKey())),
+      ),
+    );
+    expect(codes.size).toBe(20);
+  });
+
+  it('matches sha256 of the raw key in RFC 4648 base32', async () => {
+    // Raw key of all zero bytes: sha256 = 66687aad…, base32 starts "MZUH".
+    const zeroKey = StrKey.encodeEd25519PublicKey(new Uint8Array(32) as never);
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(32)));
+    expect(Array.from(digest.slice(0, 2), (b) => b.toString(16).padStart(2, '0')).join('')).toBe(
+      '6668',
+    );
+    expect((await pairingCode(zeroKey)).slice(0, 4)).toBe('MZUH');
+  });
+
+  it('rejects a non-G key', async () => {
+    await expect(pairingCode('SBADKEY')).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  });
+});
+
+describe('approve URL', () => {
+  const req: PairingRequest = {
+    publicKey: device.publicKey(),
+    label: 'Chrome on laptop & co',
+    surface: 'extension',
+    capUsdc: '50000000',
+    callback: 'abcdefghijklmnopabcdefghijklmnop',
+  };
+
+  it('carries data only in the fragment and round-trips', () => {
+    const url = new URL(approveUrl('http://localhost:5173/ignored?x=1', req));
+    expect(url.origin + url.pathname).toBe('http://localhost:5173/approve');
+    expect(url.search).toBe('');
+    expect(parseApproveFragment(url.hash)).toEqual(req);
+  });
+
+  it('omits the callback for CLI --print', () => {
+    const { callback: _cb, ...rest } = req;
+    const printReq = { ...rest, surface: 'cli' as const };
+    const url = approveUrl('https://pwa.test', printReq);
+    expect(url).not.toContain('cb=');
+    expect(parseApproveFragment(new URL(url).hash)).toEqual(printReq);
+  });
+
+  it('rejects bad input on both sides', () => {
+    expect(() => approveUrl('javascript:alert(1)', req)).toThrow();
+    expect(() => approveUrl('https://pwa.test', { ...req, capUsdc: '0' })).toThrow();
+    expect(() => parseApproveFragment('#pk=GBAD&label=x&surface=extension&cap=1')).toThrow(
+      expect.objectContaining({ code: 'INVALID_REQUEST' }) as Error,
+    );
+    expect(() =>
+      parseApproveFragment(`#pk=${device.publicKey()}&label=x&surface=web&cap=1`),
+    ).toThrow();
+  });
+});
+
+describe('verifyPairing', () => {
+  const cb = { contractId: WALLET, ruleId: 3 };
+
+  it('accepts a rule with exactly this device key, USDC target and the spending-limit policy', async () => {
+    expect(await verifyPairing(cb, expected, reader(goodRule()))).toEqual({ ok: true });
+  });
+
+  it('rejects a callback whose rule has a different signer (attacker key)', async () => {
+    const rule = goodRule({
+      signers: [{ tag: 'External', values: [VERIFIER, new Uint8Array(attacker.rawPublicKey())] }],
+    });
+    expect(await verifyPairing(cb, expected, reader(rule))).toEqual({
+      ok: false,
+      reason: 'rule signer is not this device key',
+    });
+  });
+
+  it('rejects a missing rule', async () => {
+    expect(await verifyPairing(cb, expected, reader(undefined))).toMatchObject({
+      ok: false,
+      reason: 'rule not found',
+    });
+    expect(await verifyPairing({ ...cb, ruleId: 4 }, expected, reader(goodRule()))).toMatchObject({
+      ok: false,
+    });
+  });
+
+  it('rejects extra signers, other verifiers, Delegated signers, other targets and missing policy', async () => {
+    const extKey = new Uint8Array(device.rawPublicKey());
+    const bad: OnChainRule[] = [
+      goodRule({
+        signers: [
+          { tag: 'External', values: [VERIFIER, extKey] },
+          { tag: 'Delegated', values: [attacker.publicKey()] },
+        ],
+      }),
+      goodRule({ signers: [{ tag: 'External', values: [POLICY, extKey] }] }),
+      goodRule({ signers: [{ tag: 'Delegated', values: [device.publicKey()] }] }),
+      goodRule({ context_type: { tag: 'Default' } }),
+      goodRule({ context_type: { tag: 'CallContract', values: [POLICY] } }),
+      goodRule({ policies: [] }),
+    ];
+    for (const rule of bad)
+      expect((await verifyPairing(cb, expected, reader(rule))).ok).toBe(false);
+  });
+
+  it('rejects a malformed callback without reading the chain', async () => {
+    const never = { getRule: () => Promise.reject(new Error('should not be called')) };
+    for (const c of [
+      null,
+      {},
+      { contractId: device.publicKey(), ruleId: 1 },
+      { contractId: WALLET, ruleId: -1 },
+    ]) {
+      expect(await verifyPairing(c, expected, never)).toEqual({
+        ok: false,
+        reason: 'malformed callback',
+      });
+    }
+  });
+
+  it('reports a failed chain read as NETWORK_ERROR, never as success', async () => {
+    const down = { getRule: () => Promise.reject(new Error('rpc down')) };
+    await expect(verifyPairing(cb, expected, down)).rejects.toMatchObject({
+      code: 'NETWORK_ERROR',
+    });
+  });
 });
