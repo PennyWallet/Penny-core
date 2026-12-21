@@ -1,0 +1,26 @@
+{
+  "name": "@penny/core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --passWithNoTests"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@stellar/stellar-sdk": "~17.4.0",
+    "@x402/core": "~2.34.0",
+    "@x402/fetch": "~2.34.0",
+    "@x402/stellar": "~2.34.0",
+    "dexie": "^4.4.7",
+    "smart-account-kit": "~0.11.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "fake-indexeddb": "^6.2.9"
+  }
+}

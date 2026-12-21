@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    // WebWorker gives fetch/Response/crypto.subtle types without window or document,
+    // and "types": [] keeps Node globals out: core must run in the PWA, the extension worker and Node.
+    "lib": ["ES2023", "WebWorker"],
+    "types": []
+  },
+  "include": ["src", "test"]
+}
