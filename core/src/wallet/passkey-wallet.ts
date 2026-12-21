@@ -1,0 +1,149 @@
+/**
+ * Passkey wallet: create (deploy through /relay, fees sponsored, D24) and reconnect, via smart-account-kit.
+ * Lives in core because the kit is a core dependency; only the PWA calls it, so the passkey is still used in
+ * apps/web alone (D11). The kit is pointed at configured endpoints only: RPC and RELAYER_URL. Its indexer and
+ * Horizon lookups are off (Constraints.md §3.2: no endpoints outside config; Horizon timed out in the spike).
+ *
+ * Roadmap: R5.03 · Req: W1, W2 · Design: ARCHITECTURE.md §8.1, Decision.md D11, D24
+ */
+import {
+  IndexedDBStorage,
+  SmartAccountErrorCode,
+  SmartAccountKit,
+  WebAuthnError,
+  type ConnectWalletResult,
+  type CreateWalletResult,
+  type TransactionResult,
+} from 'smart-account-kit';
+import type { PennyConfig } from '../config/schema.js';
+import { TESTNET_PASSPHRASE } from '../config/networks.js';
+import { PennyError } from '../errors.js';
+import type { Store } from '../storage/types.js';
+import type { EpochMs, WalletRecord } from '../types.js';
+
+/** The kit calls Penny uses for onboarding (a seam for tests). */
+export interface OnboardingKit {
+  createWallet(
+    appName: string,
+    userName: string,
+    options: { autoSubmit: true },
+  ): Promise<CreateWalletResult & { submitResult?: TransactionResult }>;
+  connectWallet(options: { prompt: true }): Promise<ConnectWalletResult | null>;
+}
+
+export interface PasskeyKitOptions {
+  /** WebAuthn relying party: the PWA's host name. */
+  rpId: string;
+  /** The PWA origin the passkey is used from. */
+  origin: string;
+  /** IndexedDB name for the kit's credential records (it refuses to reconnect without them). */
+  storageName?: string;
+}
+
+/** The real kit for the PWA. Call only from apps/web. */
+export function createPasskeyKit(config: PennyConfig, opts: PasskeyKitOptions): SmartAccountKit {
+  return new SmartAccountKit({
+    rpcUrl: config.rpcUrl,
+    networkPassphrase: TESTNET_PASSPHRASE,
+    accountWasmHash: config.accountWasmHash,
+    webauthnVerifierAddress: config.webauthnVerifier,
+    rpId: opts.rpId,
+    rpName: 'Penny',
+    allowedOrigins: [opts.origin],
+    storage: new IndexedDBStorage(opts.storageName ?? 'penny-kit'),
+    relayerUrl: config.relayerUrl,
+    horizonUrl: false,
+    indexerUrl: false,
+  });
+}
+
+export interface PasskeyWallet {
+  /** Passkey prompt, then deploy through /relay. Resolves once the wallet is on-chain and saved. */
+  create(label: string): Promise<{ wallet: WalletRecord; deployTx: string }>;
+  /** Passkey prompt; reconnects a wallet this browser has created or connected before. */
+  connect(): Promise<WalletRecord>;
+}
+
+export interface PasskeyWalletDeps {
+  kit: OnboardingKit;
+  store: Pick<Store, 'wallet'>;
+  now(): EpochMs;
+}
+
+/** A cancelled or failed passkey prompt is the user's choice, not a Penny failure. */
+function passkeyError(err: unknown): PennyError {
+  if (err instanceof PennyError) return err;
+  const cancelled =
+    (err instanceof WebAuthnError && err.code === SmartAccountErrorCode.WEBAUTHN_CANCELLED) ||
+    (err instanceof Error && (err.name === 'NotAllowedError' || err.name === 'AbortError'));
+  if (cancelled) {
+    return new PennyError('USER_REJECTED', 'The passkey prompt was cancelled', { cause: err });
+  }
+  if (err instanceof WebAuthnError && err.code === SmartAccountErrorCode.WEBAUTHN_NOT_SUPPORTED) {
+    return new PennyError('INVALID_REQUEST', "This browser can't use passkeys", { cause: err });
+  }
+  if (err instanceof WebAuthnError) {
+    return new PennyError('SIGNING_FAILED', 'The passkey could not be used', { cause: err });
+  }
+  return new PennyError('NETWORK_ERROR', 'Could not reach Stellar testnet', { cause: err });
+}
+
+export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
+  return {
+    async create(label) {
+      const name = label.trim();
+      if (name.length === 0 || name.length > 64) {
+        throw new PennyError('INVALID_REQUEST', 'Wallet name must be 1–64 characters');
+      }
+      let created: CreateWalletResult & { submitResult?: TransactionResult };
+      try {
+        created = await deps.kit.createWallet('Penny', name, { autoSubmit: true });
+      } catch (err) {
+        throw passkeyError(err);
+      }
+      const result = created.submitResult;
+      if (result === undefined || !result.success) {
+        throw new PennyError(
+          'SETTLEMENT_FAILED',
+          result === undefined
+            ? 'Wallet was not deployed'
+            : `Wallet deploy failed: ${result.error.message}`,
+        );
+      }
+      const wallet: WalletRecord = {
+        contractId: created.contractId,
+        credentialId: created.credentialId,
+        network: 'stellar:testnet',
+        label: name,
+        createdAt: deps.now(),
+      };
+      await deps.store.wallet.set(wallet);
+      return { wallet, deployTx: result.hash };
+    },
+
+    async connect() {
+      let connected: ConnectWalletResult | null;
+      try {
+        connected = await deps.kit.connectWallet({ prompt: true });
+      } catch (err) {
+        throw passkeyError(err);
+      }
+      if (connected === null) {
+        throw new PennyError(
+          'INVALID_REQUEST',
+          'No Penny wallet found for that passkey on this browser',
+        );
+      }
+      const existing = await deps.store.wallet.get();
+      const wallet: WalletRecord = {
+        contractId: connected.contractId,
+        credentialId: connected.credentialId,
+        network: 'stellar:testnet',
+        label: existing?.contractId === connected.contractId ? existing.label : 'My wallet',
+        createdAt: existing?.contractId === connected.contractId ? existing.createdAt : deps.now(),
+      };
+      await deps.store.wallet.set(wallet);
+      return wallet;
+    },
+  };
+}

@@ -43,6 +43,13 @@ export {
   type WalletReader,
 } from './wallet/wallet-service.js';
 export type { SpendingLimitData } from './wallet/cap-usage.js';
+export {
+  createPasskeyKit,
+  createPasskeyWallet,
+  type OnboardingKit,
+  type PasskeyKitOptions,
+  type PasskeyWallet,
+} from './wallet/passkey-wallet.js';
 export { rpcLedgerClock, type LedgerClock, type LedgerRpc } from './signing/expiry.js';
 export type { ChainOutcome } from './receipts/receipts.js';
 
