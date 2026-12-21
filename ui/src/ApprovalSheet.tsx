@@ -2,7 +2,9 @@
  * Approval sheet: the site's domain (prominent, punycode as given), its full origin, the payee, the amount,
  * why Penny is asking, what's left today, and "Trust this site for 30 days". Merchant text is shown as quoted
  * plain text, labelled as coming from the site (never as Penny's words, never as HTML).
- * Keyboard: focus starts on the sheet, Tab cycles inside it, Escape cancels.
+ * Keyboard: focus starts on the sheet, Tab cycles inside it, Escape cancels, and focus goes back where it was
+ * when the sheet closes. A screen reader hears the site and why Penny is asking. Answers once: a second press
+ * (a double click, Enter held down) does nothing.
  *
  * Roadmap: R5.02, R5.12 · Req: PAY4
  */
@@ -34,16 +36,29 @@ export function ApprovalSheet(props: ApprovalSheetProps) {
   const { request, reason } = props;
   const [trust, setTrust] = useState(false);
   const titleId = useId();
+  const whyId = useId();
   const dialog = useRef<HTMLDivElement>(null);
+  const answered = useRef(false);
 
   useEffect(() => {
+    const before = document.activeElement;
     dialog.current?.focus();
+    return () => {
+      if (before instanceof HTMLElement && before.isConnected) before.focus();
+    };
   }, []);
+
+  const answer = (approve: boolean) => {
+    if (answered.current) return;
+    answered.current = true;
+    if (approve) props.onApprove(trust);
+    else props.onReject();
+  };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === 'Escape') {
       e.preventDefault();
-      props.onReject();
+      answer(false);
       return;
     }
     if (e.key !== 'Tab' || dialog.current === null) return;
@@ -71,6 +86,7 @@ export function ApprovalSheet(props: ApprovalSheetProps) {
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
+        aria-describedby={whyId}
         tabIndex={-1}
         onKeyDown={onKeyDown}
         className="animate-sheet-up sm:animate-sheet-pop relative max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-card bg-paper-raised px-6 pt-3 pb-[calc(1.5rem+env(safe-area-inset-bottom))] shadow-float outline-none sm:rounded-card sm:pt-6 sm:pb-6"
@@ -94,7 +110,9 @@ export function ApprovalSheet(props: ApprovalSheetProps) {
           <p className="figure text-figure text-ink">
             <Money value={props.amountLabel} />
           </p>
-          <p className="mt-3 text-body text-ink-2">{WHY[reason]}</p>
+          <p id={whyId} className="mt-3 text-body text-ink-2">
+            {WHY[reason]}
+          </p>
         </div>
 
         {request.description !== undefined && request.description !== '' && (
@@ -135,12 +153,12 @@ export function ApprovalSheet(props: ApprovalSheetProps) {
         </label>
 
         <div className="mt-6 grid grid-cols-[1fr_1.6fr] gap-3">
-          <button type="button" onClick={props.onReject} className="btn btn-secondary h-12">
+          <button type="button" onClick={() => answer(false)} className="btn btn-secondary h-12">
             Cancel
           </button>
           <button
             type="button"
-            onClick={() => props.onApprove(trust)}
+            onClick={() => answer(true)}
             aria-label={`Pay ${props.amountLabel} USDC to ${request.displayDomain}`}
             className="btn btn-primary h-12"
           >
