@@ -1,0 +1,142 @@
+import { nativeToScVal, rpc, xdr } from '@stellar/stellar-sdk';
+import { describe, expect, it, vi } from 'vitest';
+import { parseConfig } from '../config/schema.js';
+import { PennyError } from '../errors.js';
+import type { Receipt } from '../types.js';
+import { parseSpendingLimitData, rpcChainIo } from './rpc-chain.js';
+
+const config = parseConfig({
+  NETWORK: 'stellar:testnet',
+  RPC_URL: 'https://soroban-testnet.stellar.org',
+  USDC_SAC: 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
+  USDC_ISSUER: 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5',
+  ACCOUNT_WASM_HASH: 'c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1',
+  WEBAUTHN_VERIFIER: 'CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F',
+  ED25519_VERIFIER: 'CAAVTMCBXEIBPR64EAASKFXERVPYFZA2JYP5A3BG6PESWEFUJX5IHKN4',
+  SPENDING_LIMIT_POLICY: 'CC3CEYQAP6NPNFIYSWL5MVZRCPJZGWX4XO7WDEJOUVGO2FZX5OONYPA5',
+  RELAYER_URL: 'http://localhost:8787/relay',
+  PWA_ORIGIN: 'http://localhost:5173',
+  MERCHANTS_ORIGIN: 'http://localhost:8787',
+});
+const WALLET = 'CD6V3XROGIJSNCVNI2HHZK5MCEM26PV2YUZLP7GVI5TXYJUGUGG46DOP';
+
+const sym = (s: string) => xdr.ScVal.scvSymbol(s);
+const i128 = (n: bigint) => nativeToScVal(n, { type: 'i128' });
+/** The policy's SpendingLimitData as the chain returns it (map keys sorted, as Soroban requires). */
+const policyRetval = xdr.ScVal.scvMap([
+  new xdr.ScMapEntry({ key: sym('cached_total_spent'), val: i128(500_000n) }),
+  new xdr.ScMapEntry({ key: sym('period_ledgers'), val: xdr.ScVal.scvU32(17280) }),
+  new xdr.ScMapEntry({
+    key: sym('spending_history'),
+    val: xdr.ScVal.scvVec([
+      xdr.ScVal.scvMap([
+        new xdr.ScMapEntry({ key: sym('amount'), val: i128(500_000n) }),
+        new xdr.ScMapEntry({ key: sym('ledger_sequence'), val: xdr.ScVal.scvU32(1234) }),
+      ]),
+    ]),
+  }),
+  new xdr.ScMapEntry({ key: sym('spending_limit'), val: i128(50_000_000n) }),
+]);
+
+function fakeServer(over: Record<string, unknown> = {}) {
+  return {
+    simulateTransaction: vi.fn(() =>
+      Promise.resolve({ result: { retval: policyRetval, auth: [] } }),
+    ),
+    getTransaction: vi.fn(() =>
+      Promise.resolve({ status: rpc.Api.GetTransactionStatus.NOT_FOUND }),
+    ),
+    getLatestLedger: () => Promise.resolve({ sequence: 2000 }),
+    getSACBalance: () =>
+      Promise.resolve({ latestLedger: 2000, balanceEntry: { amount: '20000000' } }),
+    ...over,
+  } as unknown as rpc.Server;
+}
+
+describe('parseSpendingLimitData', () => {
+  it('accepts the policy shape and rejects anything else', () => {
+    const ok = {
+      spending_limit: 1n,
+      period_ledgers: 17280,
+      cached_total_spent: 0n,
+      spending_history: [],
+    };
+    expect(parseSpendingLimitData(ok)).toEqual(ok);
+    for (const bad of [
+      null,
+      {},
+      { ...ok, spending_limit: 1 },
+      { ...ok, spending_history: [{ amount: 1n }] },
+    ]) {
+      expect(() => parseSpendingLimitData(bad)).toThrow(PennyError);
+    }
+  });
+});
+
+describe('rpcChainIo', () => {
+  it('reads and decodes the policy state for the stored wallet', async () => {
+    const server = fakeServer();
+    const io = rpcChainIo(config, { walletContractId: () => Promise.resolve(WALLET), server });
+    expect(await io.reader.spendingLimitData(3)).toEqual({
+      cached_total_spent: 500_000n,
+      period_ledgers: 17280,
+      spending_history: [{ amount: 500_000n, ledger_sequence: 1234 }],
+      spending_limit: 50_000_000n,
+    });
+    expect(server.simulateTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('a simulation error or a missing wallet is an error, never a zero', async () => {
+    const failing = rpcChainIo(config, {
+      walletContractId: () => Promise.resolve(WALLET),
+      server: fakeServer({
+        simulateTransaction: () => Promise.resolve({ error: 'boom', events: [] }),
+      }),
+    });
+    await expect(failing.reader.spendingLimitData(3)).rejects.toMatchObject({
+      code: 'NETWORK_ERROR',
+    });
+    const noWallet = rpcChainIo(config, {
+      walletContractId: () => Promise.resolve(undefined),
+      server: fakeServer(),
+    });
+    await expect(noWallet.reader.spendingLimitData(3)).rejects.toMatchObject({
+      code: 'INVALID_REQUEST',
+    });
+  });
+
+  it('reads the USDC balance', async () => {
+    const io = rpcChainIo(config, {
+      walletContractId: () => Promise.resolve(WALLET),
+      server: fakeServer(),
+    });
+    expect(await io.reader.usdcBalance(WALLET)).toEqual({ amount: 20_000_000n, ledger: 2000 });
+  });
+
+  describe('lookup', () => {
+    const receipt = (txHash?: string) =>
+      ({ id: 'r1', ...(txHash === undefined ? {} : { txHash }) }) as Receipt;
+    const io = (status: rpc.Api.GetTransactionStatus) =>
+      rpcChainIo(config, {
+        walletContractId: () => Promise.resolve(WALLET),
+        server: fakeServer({ getTransaction: () => Promise.resolve({ status }) }),
+      });
+
+    it('maps the transaction status; no hash stays pending (never guessed as failed)', async () => {
+      const h = 'b'.repeat(64);
+      expect(await io(rpc.Api.GetTransactionStatus.SUCCESS).lookup(receipt(h))).toEqual({
+        status: 'settled',
+        txHash: h,
+      });
+      expect(await io(rpc.Api.GetTransactionStatus.FAILED).lookup(receipt(h))).toEqual({
+        status: 'failed',
+      });
+      expect(await io(rpc.Api.GetTransactionStatus.NOT_FOUND).lookup(receipt(h))).toEqual({
+        status: 'pending',
+      });
+      expect(await io(rpc.Api.GetTransactionStatus.SUCCESS).lookup(receipt())).toEqual({
+        status: 'pending',
+      });
+    });
+  });
+});
