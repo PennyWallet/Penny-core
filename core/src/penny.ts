@@ -25,6 +25,7 @@ import { reconcileOnStartup, type ChainOutcome } from './receipts/receipts.js';
 import type { LedgerClock } from './signing/expiry.js';
 import { createDeviceSigner, type DeviceSigner } from './signing/signer.js';
 import type { Asset, DeviceKey, Receipt, Surface } from './types.js';
+import { revokedOrSame } from './wallet/revocation.js';
 import {
   createWalletReader,
   type ChainReader,
@@ -114,31 +115,42 @@ export function createPenny(platform: Platform, config: PennyConfig, chain: Chai
       const record = await platform.store.wallet.get();
       if (record === undefined) throw new PennyError('INVALID_REQUEST', 'No wallet set up yet');
       const device = await deviceFor(opts.surface);
-      return pennyFetch(
-        {
-          fetch: platform.fetch,
-          adapters: [adapter],
-          builders: {
-            x402: createX402PaymentBuilder({
-              walletContractId: record.contractId,
-              rpcUrl: config.rpcUrl,
-            }),
+      try {
+        return await pennyFetch(
+          {
+            fetch: platform.fetch,
+            adapters: [adapter],
+            builders: {
+              x402: createX402PaymentBuilder({
+                walletContractId: record.contractId,
+                rpcUrl: config.rpcUrl,
+              }),
+            },
+            wallet: record,
+            walletReader: wallet,
+            device: () => Promise.resolve(device),
+            queue,
+            store: platform.store,
+            signer: signerFor(device),
+            clock: chain.clock,
+            context: { network: config.network, supportedAssets },
+            now: platform.now,
+            logger: platform.logger,
           },
-          wallet: record,
-          walletReader: wallet,
-          device: () => Promise.resolve(device),
-          queue,
-          store: platform.store,
-          signer: signerFor(device),
-          clock: chain.clock,
-          context: { network: config.network, supportedAssets },
-          now: platform.now,
-          logger: platform.logger,
-        },
-        url,
-        init,
-        opts,
-      );
+          url,
+          init,
+          opts,
+        );
+      } catch (e) {
+        const out = await revokedOrSame(e, {
+          contractId: record.contractId,
+          device,
+          rules: chain.rules,
+          devices: platform.store.devices,
+        });
+        if (out !== e) signers.delete(device.id);
+        throw out;
+      }
     },
 
     pairing: {
