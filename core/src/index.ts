@@ -50,12 +50,20 @@ export {
   type RpcChainOptions,
 } from './wallet/rpc-chain.js';
 export {
+  createKitStorage,
   createPasskeyKit,
   createPasskeyWallet,
   type OnboardingKit,
   type PasskeyKitOptions,
   type PasskeyWallet,
 } from './wallet/passkey-wallet.js';
+export {
+  encodeHandoff,
+  handoffCodeFrom,
+  handoffLink,
+  parseHandoff,
+  type WalletHandoff,
+} from './wallet/handoff.js';
 export { rpcLedgerClock, type LedgerClock, type LedgerRpc } from './signing/expiry.js';
 export type { ChainOutcome } from './receipts/receipts.js';
 

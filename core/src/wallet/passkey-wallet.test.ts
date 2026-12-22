@@ -1,10 +1,17 @@
 import { Keypair, StrKey } from '@stellar/stellar-sdk';
-import { SmartAccountErrorCode, WebAuthnError, type SmartAccountKit } from 'smart-account-kit';
+import {
+  SmartAccountErrorCode,
+  WalletProvenanceError,
+  WebAuthnError,
+  type SmartAccountKit,
+  type StoredCredential,
+} from 'smart-account-kit';
 import { describe, expect, it, vi } from 'vitest';
 import { PennyError } from '../errors.js';
 import type { OnChainRule, PairingRequest } from '../pairing/pairing.js';
 import type { KeyStore } from '../storage/types.js';
 import type { DeviceKey, WalletRecord } from '../types.js';
+import type { WalletHandoff } from './handoff.js';
 import {
   createPasskeyWallet,
   type OnboardingKit,
@@ -199,6 +206,130 @@ describe('connect', () => {
     const h = harness({ connectWallet: () => Promise.resolve(null) });
     await rejects(createPasskeyWallet(h.deps).connect(), 'INVALID_REQUEST');
     expect(h.saved()).toBeUndefined();
+  });
+});
+
+const KEY = new Uint8Array(65).map((_, i) => (i === 0 ? 4 : i));
+const HANDOFF: WalletHandoff = {
+  contractId: CONTRACT,
+  credentialId: 'cred-1',
+  publicKey: KEY,
+  birthWasmHash: 'c'.repeat(64),
+  creationTransactionHash: 'd'.repeat(64),
+  creationLedger: 42,
+};
+
+function kitStorage(initial: StoredCredential[] = []) {
+  const records = new Map(initial.map((c) => [c.credentialId, c]));
+  return {
+    records,
+    get: vi.fn((id: string) => Promise.resolve(records.get(id) ?? null)),
+    save: vi.fn((c: StoredCredential) => {
+      records.set(c.credentialId, c);
+      return Promise.resolve();
+    }),
+    delete: vi.fn((id: string) => {
+      records.delete(id);
+      return Promise.resolve();
+    }),
+  };
+}
+
+describe('wallet handoff (D26)', () => {
+  const verified: StoredCredential = {
+    credentialId: 'cred-1',
+    publicKey: KEY,
+    contractId: CONTRACT,
+    createdAt: 1,
+    deploymentStatus: 'deployed',
+    birthWasmHash: 'c'.repeat(64),
+    creationTransactionHash: 'd'.repeat(64),
+    creationLedger: 42,
+    birthConstructorArgsHash: 'e'.repeat(64),
+  };
+
+  it('exports the public birth facts this browser holds for its wallet', async () => {
+    const h = harness({}, { wallet: WALLET });
+    h.deps.kitStorage = kitStorage([verified]);
+    expect(await createPasskeyWallet(h.deps).exportHandoff()).toEqual(HANDOFF);
+  });
+
+  it('cannot export without a wallet or without the creation record', async () => {
+    const { creationLedger: _drop, ...withoutLedger } = verified;
+    const none = harness();
+    none.deps.kitStorage = kitStorage([verified]);
+    await rejects(createPasskeyWallet(none.deps).exportHandoff(), 'INVALID_REQUEST');
+    const noBirth = harness({}, { wallet: WALLET });
+    noBirth.deps.kitStorage = kitStorage([withoutLedger]);
+    await rejects(createPasskeyWallet(noBirth.deps).exportHandoff(), 'INVALID_REQUEST');
+    const otherWallet = harness({}, { wallet: WALLET });
+    otherWallet.deps.kitStorage = kitStorage([{ ...verified, contractId: 'COTHER' }]);
+    await rejects(createPasskeyWallet(otherWallet.deps).exportHandoff(), 'INVALID_REQUEST');
+  });
+
+  it('stores an UNAPPROVED claim, then asks the kit for a fresh proof of exactly that credential', async () => {
+    const h = harness();
+    const storage = kitStorage();
+    h.deps.kitStorage = storage;
+    let claimAtConnect: StoredCredential | undefined;
+    h.kit.connectWallet = vi.fn(() => {
+      claimAtConnect = storage.records.get('cred-1');
+      return Promise.resolve({ credentialId: 'cred-1', contractId: CONTRACT });
+    });
+    const wallet = await createPasskeyWallet(h.deps).connectFromHandoff(HANDOFF);
+    expect(h.kit.connectWallet).toHaveBeenCalledWith({
+      credentialId: 'cred-1',
+      contractId: CONTRACT,
+      fresh: true,
+    });
+    // No birthConstructorArgsHash: the kit must verify the birth on-chain itself.
+    expect(claimAtConnect).toMatchObject({ contractId: CONTRACT, creationLedger: 42 });
+    expect(claimAtConnect?.birthConstructorArgsHash).toBeUndefined();
+    expect(wallet).toMatchObject({ contractId: CONTRACT, label: 'My wallet' });
+    expect(h.saved()?.contractId).toBe(CONTRACT);
+  });
+
+  it('a claim the kit refuses is removed and nothing is saved', async () => {
+    const h = harness({
+      connectWallet: () =>
+        Promise.reject(new WalletProvenanceError(CONTRACT, 'Birth verification failed')),
+    });
+    const storage = kitStorage();
+    h.deps.kitStorage = storage;
+    await rejects(createPasskeyWallet(h.deps).connectFromHandoff(HANDOFF), 'INVALID_REQUEST');
+    expect(storage.records.size).toBe(0);
+    expect(h.saved()).toBeUndefined();
+  });
+
+  it('a cancelled prompt or a different wallet also leaves nothing behind', async () => {
+    const cancel = harness({
+      connectWallet: () =>
+        Promise.reject(new WebAuthnError('no', SmartAccountErrorCode.WEBAUTHN_CANCELLED)),
+    });
+    const s1 = kitStorage();
+    cancel.deps.kitStorage = s1;
+    await rejects(createPasskeyWallet(cancel.deps).connectFromHandoff(HANDOFF), 'USER_REJECTED');
+    expect(s1.records.size).toBe(0);
+    const other = harness({
+      connectWallet: () => Promise.resolve({ credentialId: 'cred-1', contractId: 'COTHER' }),
+    });
+    const s2 = kitStorage();
+    other.deps.kitStorage = s2;
+    await rejects(createPasskeyWallet(other.deps).connectFromHandoff(HANDOFF), 'INVALID_REQUEST');
+    expect(s2.records.size).toBe(0);
+    expect(other.saved()).toBeUndefined();
+  });
+
+  it('never overwrites a record this browser already verified, and keeps it if the connect fails', async () => {
+    const h = harness({ connectWallet: () => Promise.reject(new Error('rpc down')) });
+    const storage = kitStorage([verified]);
+    h.deps.kitStorage = storage;
+    await rejects(
+      createPasskeyWallet(h.deps).connectFromHandoff({ ...HANDOFF, creationLedger: 7 }),
+      'NETWORK_ERROR',
+    );
+    expect(storage.save).not.toHaveBeenCalled();
+    expect(storage.records.get('cred-1')).toEqual(verified);
   });
 });
 
