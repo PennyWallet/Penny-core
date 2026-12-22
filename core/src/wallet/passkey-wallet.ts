@@ -94,7 +94,8 @@ export function createPasskeyKit(config: PennyConfig, opts: PasskeyKitOptions): 
         : new MemoryStorage(),
     relayerUrl: config.relayerUrl,
     horizonUrl: false,
-    indexerUrl: false,
+    // The kit's own proof of which wallet a passkey deployed: lets a new browser connect safely (T27, R5.14).
+    indexerUrl: config.indexerUrl,
     ...(opts.testAuthenticator === undefined ? {} : { webAuthn: opts.testAuthenticator }),
   });
 }
@@ -277,10 +278,7 @@ export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
         throw passkeyError(err);
       }
       if (connected === null) {
-        throw new PennyError(
-          'INVALID_REQUEST',
-          'No Penny wallet found for that passkey on this browser',
-        );
+        throw new PennyError('INVALID_REQUEST', 'No Penny wallet found for that passkey');
       }
       const existing = await deps.store.wallet.get();
       const wallet: WalletRecord = {
