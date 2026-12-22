@@ -80,7 +80,7 @@ export function ApprovalSheet(props: ApprovalSheetProps) {
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-6">
-      <div aria-hidden="true" className="animate-fade-in absolute inset-0 bg-ink/45" />
+      <div aria-hidden="true" className="animate-fade-in absolute inset-0 bg-scrim" />
       <div
         ref={dialog}
         role="dialog"
@@ -118,7 +118,7 @@ export function ApprovalSheet(props: ApprovalSheetProps) {
         {request.description !== undefined && request.description !== '' && (
           <figure className="mt-5 rounded-control bg-paper-sunk px-4 py-3">
             <figcaption className="label">The site says:</figcaption>
-            <blockquote className="mt-1.5 font-serif text-body break-words text-ink-2 italic">
+            <blockquote className="mt-1.5 font-display text-body break-words text-ink-2 italic">
               “{request.description}”
             </blockquote>
           </figure>
