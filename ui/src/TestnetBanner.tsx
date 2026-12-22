@@ -1,21 +1,22 @@
 /**
  * 'Testnet only, unaudited' banner on every screen. Always visible: nobody should mistake test USDC for money.
- * Ink band with a signal-yellow mark: unmistakable without shouting. Never hide it or make it dismissable.
+ * Night ledger (D27): a quiet band with a signal-yellow TESTNET badge. Never hide it or make it dismissable.
  *
- * Roadmap: R5.01
+ * Roadmap: R5.01, R5.16
  */
 
 export function TestnetBanner() {
   return (
     <div
       role="note"
-      className="bg-ink px-4 py-2 text-center text-[0.75rem] leading-5 font-medium tracking-[0.01em] text-balance text-paper sm:text-[0.8125rem]"
+      className="flex items-center justify-center gap-2 border-b border-rule bg-paper-raised px-4 py-2 text-center text-[0.75rem] leading-5 text-balance text-ink-2 sm:text-[0.8125rem]"
     >
-      <span
-        aria-hidden="true"
-        className="mr-2 inline-block size-1.5 -translate-y-px rotate-45 bg-signal align-middle"
-      />
-      <span className="text-signal">Stellar testnet only</span> · unaudited · test USDC has no value
+      <span className="rounded-[4px] bg-signal px-1.5 py-px font-mono text-[0.6875rem] font-semibold tracking-[0.06em] text-on-accent">
+        TESTNET
+      </span>
+      <span>
+        <span className="sr-only">Stellar testnet only · </span>Unaudited · test USDC has no value
+      </span>
     </div>
   );
 }

@@ -1,9 +1,9 @@
 /**
  * Spent / cap for one device today, with an 'estimated' label when the numbers come from local receipts
  * instead of the chain (B9). Amount labels are formatted by the caller; the bar uses the raw bigints.
- * Drawn as a ruler (square ends, quarter ticks), not a rounded pill: it measures money against a limit.
+ * Drawn as 20 blocks (night ledger, D27): each block is 5 % of the cap, so the limit reads like a gauge.
  *
- * Roadmap: R5.02 · Req: L3
+ * Roadmap: R5.02, R5.16 · Req: L3
  */
 
 /** Per-mille of `cap` spent, clamped to 0..1000. Integer maths: these are money amounts. */
@@ -13,7 +13,14 @@ export function spentPerMille(spent: bigint, cap: bigint): number {
   return pm < 0n ? 0 : pm > 1000n ? 1000 : Number(pm);
 }
 
-const TICKS = [250, 500, 750] as const;
+export const SEGMENTS = 20;
+
+/** Blocks to fill for `pm` per-mille: any spending shows at least one block, the cap fills all of them. */
+export function filledSegments(pm: number, segments: number = SEGMENTS): number {
+  if (pm <= 0) return 0;
+  if (pm >= 1000) return segments;
+  return Math.min(segments, Math.ceil((pm * segments) / 1000));
+}
 
 export function CapMeter({
   label,
@@ -33,6 +40,7 @@ export function CapMeter({
   resetsLabel?: string;
 }) {
   const pm = spentPerMille(spent, cap);
+  const filled = filledSegments(pm);
   const tone = pm >= 1000 ? 'bg-danger' : pm >= 800 ? 'bg-caution' : 'bg-accent';
   return (
     <div className="space-y-2.5">
@@ -53,18 +61,14 @@ export function CapMeter({
         aria-valuemin={0}
         aria-valuemax={1000}
         aria-valuenow={pm}
-        className="relative h-2 overflow-hidden bg-paper-sunk shadow-[inset_0_0_0_1px_var(--color-rule)]"
+        className="grid grid-cols-20 gap-[3px]"
       >
-        <div
-          className={`animate-meter-fill h-full origin-left ${tone} transition-[width] duration-(--duration-meter) ease-(--ease-out)`}
-          style={{ width: `${pm / 10}%` }}
-        />
-        {TICKS.map((t) => (
+        {Array.from({ length: SEGMENTS }, (_, i) => (
           <span
-            key={t}
+            key={i}
             aria-hidden="true"
-            className="absolute inset-y-0 w-px bg-paper-raised/80"
-            style={{ left: `${t / 10}%` }}
+            className={`animate-fade-in h-3.5 rounded-[2px] ${i < filled ? tone : 'bg-paper-sunk'}`}
+            style={{ animationDelay: `${i * 18}ms` }}
           />
         ))}
       </div>
