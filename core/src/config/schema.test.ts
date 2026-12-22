@@ -12,6 +12,7 @@ const VALID = {
   NETWORK: 'stellar:testnet',
   RPC_URL: 'https://soroban-testnet.stellar.org',
   HORIZON_URL: 'https://horizon-testnet.stellar.org',
+  INDEXER_URL: 'https://testnet.mercurydata.app/rest/smart-account-indexer',
   USDC_SAC: 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
   USDC_ISSUER: 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5',
   ACCOUNT_WASM_HASH: 'c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1',
@@ -74,6 +75,12 @@ describe('config schema', () => {
     expect(message(without)).toContain('HORIZON_URL');
     expect(message({ ...VALID, HORIZON_URL: 'ftp://x' })).toContain('HORIZON_URL');
     expect(parseConfig(VALID).horizonUrl).toBe('https://horizon-testnet.stellar.org');
+  });
+
+  it('requires the kit indexer URL, so a new browser can prove which wallet a passkey owns (T27)', () => {
+    const { INDEXER_URL: _omit, ...without } = VALID;
+    expect(message(without)).toContain('INDEXER_URL');
+    expect(message({ ...VALID, INDEXER_URL: 'ftp://x' })).toContain('INDEXER_URL');
   });
 
   it('requires the asset identity as a contract ID and the issuer as an account ID', () => {
