@@ -16,15 +16,21 @@ import {
   MemoryStorage,
   SmartAccountErrorCode,
   SmartAccountKit,
+  WalletCodeNotAcceptedError,
+  WalletOwnershipError,
+  WalletProvenanceError,
   WebAuthnError,
   type ConnectWalletResult,
   type CreateWalletResult,
   type SmartAccountConfig,
+  type StorageAdapter,
+  type StoredCredential,
   type TransactionResult,
 } from 'smart-account-kit';
 import type { PennyConfig } from '../config/schema.js';
 import { TESTNET_PASSPHRASE } from '../config/networks.js';
 import { PennyError } from '../errors.js';
+import type { WalletHandoff } from './handoff.js';
 import {
   verifyPairing,
   type OnChainRule,
@@ -48,7 +54,9 @@ export interface OnboardingKit {
     userName: string,
     options: { autoSubmit: true },
   ): Promise<CreateWalletResult & { submitResult?: TransactionResult }>;
-  connectWallet(options: { prompt: true }): Promise<ConnectWalletResult | null>;
+  connectWallet(
+    options: { prompt: true } | { credentialId: string; contractId: string; fresh: true },
+  ): Promise<ConnectWalletResult | null>;
   readonly contractId: string | undefined;
   readonly rules: {
     add(
@@ -76,6 +84,17 @@ export interface PasskeyKitOptions {
    * documented testing hook, with in-memory storage. The PWA never passes this.
    */
   testAuthenticator?: NonNullable<SmartAccountConfig['webAuthn']>;
+  /** The kit's credential storage, when the caller also hands it to `createPasskeyWallet` (handoff, D26). */
+  storage?: StorageAdapter;
+}
+
+/** The kit's credential storage: IndexedDB in the PWA, memory for scripts and tests. */
+export function createKitStorage(
+  opts: { storageName?: string | undefined; inMemory?: boolean } = {},
+): StorageAdapter {
+  return opts.inMemory === true
+    ? new MemoryStorage()
+    : new IndexedDBStorage(opts.storageName ?? 'penny-kit');
 }
 
 /** The real kit for the PWA. Call only from apps/web. */
@@ -89,11 +108,14 @@ export function createPasskeyKit(config: PennyConfig, opts: PasskeyKitOptions): 
     rpName: 'Penny',
     allowedOrigins: [opts.origin],
     storage:
-      opts.testAuthenticator === undefined
-        ? new IndexedDBStorage(opts.storageName ?? 'penny-kit')
-        : new MemoryStorage(),
+      opts.storage ??
+      createKitStorage({
+        storageName: opts.storageName,
+        inMemory: opts.testAuthenticator !== undefined,
+      }),
     relayerUrl: config.relayerUrl,
-    horizonUrl: false,
+    // History for a wallet whose creation transaction is older than RPC retention (handoff, D26; T26).
+    horizonUrl: config.horizonUrl,
     // The kit's own proof of which wallet a passkey deployed: lets a new browser connect safely (T27, R5.14).
     indexerUrl: config.indexerUrl,
     ...(opts.testAuthenticator === undefined ? {} : { webAuthn: opts.testAuthenticator }),
@@ -105,6 +127,16 @@ export interface PasskeyWallet {
   create(label: string): Promise<{ wallet: WalletRecord; deployTx: string }>;
   /** Passkey prompt; reconnects a wallet this browser has created or connected before. */
   connect(): Promise<WalletRecord>;
+  /**
+   * The wallet's public birth facts, for opening it in another browser (D26). Only a browser that created or
+   * verified the wallet has them.
+   */
+  exportHandoff(): Promise<WalletHandoff>;
+  /**
+   * Another browser's handoff: stored as an unverified claim, then the kit checks it on-chain and asks for a
+   * fresh passkey assertion for exactly that credential. Nothing is saved if any check fails.
+   */
+  connectFromHandoff(handoff: WalletHandoff): Promise<WalletRecord>;
   /**
    * Passkey prompt: adds this device's on-chain rule (USDC calls only, one Ed25519 device key, daily
    * spending limit), confirms the rule on-chain, then saves the device. The key never leaves the KeyStore.
@@ -133,6 +165,8 @@ export interface PasskeyWalletDeps {
   store: Pick<Store, 'wallet' | 'devices'>;
   keyStore: KeyStore;
   config: Pick<PennyConfig, 'usdcSac' | 'ed25519Verifier' | 'spendingLimitPolicy'>;
+  /** The kit's own credential storage (the same instance the kit uses), for the handoff (D26). */
+  kitStorage?: Pick<StorageAdapter, 'get' | 'save' | 'delete'>;
   now(): EpochMs;
   /** 6 hex chars; rule names are at most 20 bytes, so `dev:extension-` leaves exactly 6. */
   newId?: () => string;
@@ -161,10 +195,33 @@ function passkeyError(err: unknown): PennyError {
   if (err instanceof WebAuthnError) {
     return new PennyError('SIGNING_FAILED', 'The passkey could not be used', { cause: err });
   }
+  if (
+    err instanceof WalletProvenanceError ||
+    err instanceof WalletOwnershipError ||
+    err instanceof WalletCodeNotAcceptedError
+  ) {
+    return new PennyError(
+      'INVALID_REQUEST',
+      "That passkey doesn't own a Penny wallet Penny can verify",
+      { cause: err },
+    );
+  }
   return new PennyError('NETWORK_ERROR', 'Could not reach Stellar testnet', { cause: err });
 }
 
 export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
+  const saveConnected = async (connected: ConnectWalletResult): Promise<WalletRecord> => {
+    const existing = await deps.store.wallet.get();
+    const wallet: WalletRecord = {
+      contractId: connected.contractId,
+      credentialId: connected.credentialId,
+      network: 'stellar:testnet',
+      label: existing?.contractId === connected.contractId ? existing.label : 'My wallet',
+      createdAt: existing?.contractId === connected.contractId ? existing.createdAt : deps.now(),
+    };
+    await deps.store.wallet.set(wallet);
+    return wallet;
+  };
   /** Admin calls sign with the passkey of this wallet; reconnect (one prompt) if the kit holds another. */
   const ensureConnected = async (contractId: string): Promise<void> => {
     try {
@@ -280,16 +337,73 @@ export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
       if (connected === null) {
         throw new PennyError('INVALID_REQUEST', 'No Penny wallet found for that passkey');
       }
-      const existing = await deps.store.wallet.get();
-      const wallet: WalletRecord = {
-        contractId: connected.contractId,
-        credentialId: connected.credentialId,
-        network: 'stellar:testnet',
-        label: existing?.contractId === connected.contractId ? existing.label : 'My wallet',
-        createdAt: existing?.contractId === connected.contractId ? existing.createdAt : deps.now(),
+      return saveConnected(connected);
+    },
+
+    async exportHandoff() {
+      const wallet = await deps.store.wallet.get();
+      if (wallet === undefined) throw new PennyError('INVALID_REQUEST', 'No wallet set up yet');
+      const stored =
+        wallet.credentialId === undefined ? null : await deps.kitStorage?.get(wallet.credentialId);
+      if (
+        !stored ||
+        stored.contractId !== wallet.contractId ||
+        stored.birthWasmHash === undefined ||
+        stored.creationTransactionHash === undefined ||
+        stored.creationLedger === undefined
+      ) {
+        throw new PennyError(
+          'INVALID_REQUEST',
+          "This browser doesn't have the wallet's creation record. Make the link in the browser you created it in.",
+        );
+      }
+      return {
+        contractId: wallet.contractId,
+        credentialId: stored.credentialId,
+        publicKey: stored.publicKey,
+        birthWasmHash: stored.birthWasmHash,
+        creationTransactionHash: stored.creationTransactionHash,
+        creationLedger: stored.creationLedger,
       };
-      await deps.store.wallet.set(wallet);
-      return wallet;
+    },
+
+    async connectFromHandoff(h) {
+      const storage = deps.kitStorage;
+      if (storage === undefined)
+        throw new PennyError('INVALID_REQUEST', "Handoff isn't available here");
+      // A record this browser already has (created or verified here) is never overwritten by a claim.
+      const existing = await storage.get(h.credentialId);
+      const savedClaim = existing === null;
+      if (savedClaim) {
+        // No birthConstructorArgsHash: the kit treats this as unapproved and verifies everything (D26).
+        const claim: StoredCredential = {
+          credentialId: h.credentialId,
+          publicKey: h.publicKey,
+          contractId: h.contractId,
+          createdAt: deps.now(),
+          deploymentStatus: 'occupied',
+          birthWasmHash: h.birthWasmHash,
+          creationTransactionHash: h.creationTransactionHash,
+          creationLedger: h.creationLedger,
+        };
+        await storage.save(claim);
+      }
+      let connected: ConnectWalletResult | null;
+      try {
+        connected = await deps.kit.connectWallet({
+          credentialId: h.credentialId,
+          contractId: h.contractId,
+          fresh: true,
+        });
+      } catch (err) {
+        if (savedClaim) await storage.delete(h.credentialId).catch(() => undefined);
+        throw passkeyError(err);
+      }
+      if (connected === null || connected.contractId !== h.contractId) {
+        if (savedClaim) await storage.delete(h.credentialId).catch(() => undefined);
+        throw new PennyError('INVALID_REQUEST', 'No Penny wallet found for that passkey');
+      }
+      return saveConnected(connected);
     },
 
     async addDevice(input) {
