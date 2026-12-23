@@ -2,7 +2,6 @@
  * Testnet constants. Editing needs the user's OK (Constraints.md §1.3).
  *
  * Roadmap: R3.03 · Req: D9, D17
- * Status: scaffold stub. Implement per ROADMAP.md, then update ROADMAP.md.
  */
 
 import type { Asset, Network } from '../types.js';

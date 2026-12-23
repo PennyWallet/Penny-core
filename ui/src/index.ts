@@ -1,9 +1,11 @@
 /**
- * Shared presentational components. No signing, storage or network. Types only from @penny/core.
+ * Shared presentational components and display helpers. No signing, storage or network. Types only from @penny/core.
  *
  * Roadmap: R5.02
  */
 
+export { explorerAccount, explorerTx } from './explorer.js';
+export { timeAgo } from './time.js';
 export { ApprovalSheet } from './ApprovalSheet.js';
 export { CapMeter } from './CapMeter.js';
 export { ReceiptRow } from './ReceiptRow.js';
