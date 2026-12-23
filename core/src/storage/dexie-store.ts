@@ -67,6 +67,7 @@ type StoredReceipt = z.infer<typeof storedReceipt>;
 
 const storedDevice = z.object({
   id: z.string(),
+  walletId: z.string().optional(),
   contextRuleId: z.number(),
   publicKey: z.string(),
   surface: z.enum(['web', 'extension', 'cli']),
@@ -143,19 +144,19 @@ function rowToReceipt(raw: unknown): Receipt {
 const NO_CEILING = 2n ** 127n;
 
 function deviceToRow(d: DeviceKey): StoredDevice {
-  return {
+  return compact({
     ...d,
     capPerPeriod: serializeAmount(d.capPerPeriod),
     siteBudgetPerDay: serializeAmount(d.siteBudgetPerDay),
-  };
+  });
 }
 function rowToDevice(raw: unknown): DeviceKey {
   const row = storedDevice.parse(raw);
-  return {
+  return compact({
     ...row,
     capPerPeriod: parseAmount(row.capPerPeriod, NO_CEILING),
     siteBudgetPerDay: parseAmount(row.siteBudgetPerDay, NO_CEILING),
-  };
+  }) as DeviceKey;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -179,6 +180,19 @@ export class PennyDb extends Dexie {
       devices: 'id, surface',
       kv: 'key',
       keys: 'deviceId',
+    });
+    // v2: devices name their wallet (D31). A wallet's devices are always added after the wallet record, so an
+    // older device belongs to a wallet used before it: left without an owner rather than given a wrong one.
+    this.version(2).upgrade(async (tx) => {
+      const row = (await tx.table<KvRow, string>('kv').get('wallet'))?.value;
+      const wallet = storedWallet.safeParse(row);
+      await tx
+        .table<Partial<StoredDevice>, string>('devices')
+        .toCollection()
+        .modify((d) => {
+          if (wallet.success && (d.createdAt ?? 0) >= wallet.data.createdAt)
+            d.walletId = wallet.data.contractId;
+        });
     });
   }
 }

@@ -82,6 +82,21 @@ describe('createPenny', () => {
     });
   });
 
+  it("ignores another wallet's device, and uses it again after switching back", async () => {
+    const { penny, store } = setup(() => Promise.resolve(new Response('free page')));
+    const use = (contractId: string) =>
+      store.wallet.set({ contractId, network: 'stellar:testnet', label: 'Me', createdAt: 0 });
+    const pay = () =>
+      penny.fetch('https://x.test', undefined, { approver, surface: DEVICE.surface });
+    await store.devices.put(DEVICE);
+    await use('COTHER');
+    await expect(pay()).rejects.toMatchObject({ code: 'DEVICE_REVOKED' });
+    expect(await penny.wallet.listDevices('COTHER')).toEqual([]);
+    await use('CWALLET');
+    expect((await pay()).status).toBe(200);
+    expect(await penny.wallet.listDevices('CWALLET')).toEqual([DEVICE]);
+  });
+
   it('passes non-402 responses through once paired', async () => {
     const { penny, store } = setup(() => Promise.resolve(new Response('free page')));
     await store.wallet.set({

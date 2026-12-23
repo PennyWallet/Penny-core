@@ -310,6 +310,7 @@ export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
       throw new PennyError('SIGNING_FAILED', `Device rule check failed: ${check.reason}`);
     const device: DeviceKey = {
       id: d.id,
+      walletId: contractId,
       contextRuleId,
       publicKey: d.publicKey,
       surface: d.surface,
@@ -467,7 +468,11 @@ export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
         );
       }
       const known = await deps.store.devices.list();
-      if (known.some((d) => d.publicKey === req.publicKey && !d.revoked)) {
+      if (
+        known.some(
+          (d) => d.walletId === wallet.contractId && d.publicKey === req.publicKey && !d.revoked,
+        )
+      ) {
         throw new PennyError('INVALID_REQUEST', 'This device is already paired');
       }
       await ensureConnected(wallet.contractId);
@@ -490,6 +495,9 @@ export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
       if (wallet === undefined) throw new PennyError('INVALID_REQUEST', 'No wallet set up yet');
       const device = (await deps.store.devices.list()).find((d) => d.id === deviceId);
       if (device === undefined) throw new PennyError('INVALID_REQUEST', 'Unknown device');
+      // The same rule number exists in other wallets: never remove this wallet's rule for another's device.
+      if (device.walletId !== wallet.contractId)
+        throw new PennyError('INVALID_REQUEST', 'This device belongs to a different wallet');
       if (device.revoked) throw new PennyError('DEVICE_REVOKED', 'This device is already revoked');
       await ensureConnected(wallet.contractId);
       const markRevoked = async (): Promise<DeviceKey> => {

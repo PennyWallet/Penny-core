@@ -124,7 +124,7 @@ describe('rpcChainIo', () => {
         server: fakeServer({ getTransaction: () => Promise.resolve({ status }) }),
       });
 
-    it('maps the transaction status; no hash stays pending (never guessed as failed)', async () => {
+    it('maps the transaction status; no hash and no signed payment stays pending', async () => {
       const h = 'b'.repeat(64);
       expect(await io(rpc.Api.GetTransactionStatus.SUCCESS).lookup(receipt(h))).toEqual({
         status: 'settled',

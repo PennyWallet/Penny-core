@@ -12,6 +12,8 @@ import {
   IN_FLIGHT_STATUSES,
   isFinal,
   RECEIPT_TRANSITIONS,
+  RECHECK_WINDOW_MS,
+  recheckUnknown,
   reconcileOnStartup,
   transition,
   type ChainOutcome,
@@ -107,6 +109,39 @@ describe('receipt state machine', () => {
     expect(
       JSON.stringify(r, (_k, v: unknown) => (typeof v === 'bigint' ? v.toString() : v)),
     ).not.toContain('s3cret');
+  });
+});
+
+describe('recheckUnknown', () => {
+  it('looks up only recent unknown receipts, and saves only what changed', async () => {
+    const at = (id: string, status: ReceiptStatus, createdAt: number) =>
+      ({ id, status, createdAt }) as Receipt;
+    const now = RECHECK_WINDOW_MS + 1_000;
+    const asked: string[] = [];
+    const saved: Receipt[] = [];
+    const out = await recheckUnknown({
+      receipts: {
+        inFlight: () =>
+          Promise.resolve([
+            at('too-old', 'unknown', 999),
+            at('oldest-allowed', 'unknown', 1_000),
+            at('still-paying', 'submitted', now),
+            at('not-signed-yet', 'signing', now),
+            at('waiting', 'unknown', now),
+          ]),
+        put: (r) => (saved.push(r), Promise.resolve()),
+      },
+      lookup: (r) => {
+        asked.push(r.id);
+        return Promise.resolve(
+          r.id === 'waiting' ? { status: 'pending' } : { status: 'settled', txHash: 'tx' },
+        );
+      },
+      now: () => now,
+    });
+    expect(asked).toEqual(['oldest-allowed', 'waiting']);
+    expect(out).toMatchObject([{ id: 'oldest-allowed', status: 'settled', txHash: 'tx' }]);
+    expect(saved).toEqual(out);
   });
 });
 

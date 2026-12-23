@@ -92,9 +92,10 @@ describe('wallet reader', () => {
     expect(await r.balance('C')).toBe(1n);
   });
 
-  it('lists devices from the local mirror', async () => {
+  it("lists one wallet's devices from the local mirror", async () => {
     const { r } = reader(fakeChain().chain);
-    expect(await r.listDevices('C')).toEqual([DEVICE]);
+    expect(await r.listDevices('CWALLET')).toEqual([DEVICE]);
+    expect(await r.listDevices('COTHER')).toEqual([]);
   });
 });
 

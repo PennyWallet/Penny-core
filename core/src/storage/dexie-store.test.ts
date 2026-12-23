@@ -5,6 +5,7 @@
  * Roadmap: R3.14
  */
 import { StrKey } from '@stellar/stellar-sdk';
+import { Dexie } from 'dexie';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { TESTNET_USDC } from '../config/networks.js';
@@ -116,6 +117,7 @@ describe('dexie store', () => {
     const store = createDexieStore(db);
     const d: DeviceKey = {
       id: 'dev',
+      walletId: 'CWALLET',
       contextRuleId: 2,
       publicKey: 'GDEV',
       surface: 'extension',
@@ -129,6 +131,43 @@ describe('dexie store', () => {
     await store.devices.put(d);
     expect(await store.devices.list()).toEqual([d]);
     expect((await db.devices.get('dev'))?.capPerPeriod).toBe('50000000');
+  });
+
+  it('upgrade: a device goes to the stored wallet, unless it is older than that wallet', async () => {
+    const options = { indexedDB: new IDBFactory(), IDBKeyRange };
+    const v1 = new Dexie('penny-upgrade', options);
+    v1.version(1).stores({
+      receipts: 'id, createdAt, origin, status',
+      devices: 'id, surface',
+      kv: 'key',
+      keys: 'deviceId',
+    });
+    const old = {
+      contextRuleId: 1,
+      publicKey: 'GDEV',
+      surface: 'web',
+      label: 'This browser',
+      capPerPeriod: '50000000',
+      periodSeconds: 86_400,
+      siteBudgetPerDay: '10000000',
+      revoked: false,
+    };
+    await v1.table('kv').put({
+      key: 'wallet',
+      value: { contractId: 'CNEW', network: 'stellar:testnet', label: 'Me', createdAt: 100 },
+    });
+    await v1.table('devices').bulkPut([
+      { ...old, id: 'a-before', createdAt: 99 },
+      { ...old, id: 'b-same-time', createdAt: 100 },
+      { ...old, id: 'c-after', createdAt: 101 },
+    ]);
+    v1.close();
+    const devices = await createDexieStore(new PennyDb('penny-upgrade', options)).devices.list();
+    expect(devices.map((d) => [d.id, d.walletId])).toEqual([
+      ['a-before', undefined],
+      ['b-same-time', 'CNEW'],
+      ['c-after', 'CNEW'],
+    ]);
   });
 
   it('returns default settings until set, then round-trips them', async () => {
