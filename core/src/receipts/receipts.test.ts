@@ -111,7 +111,11 @@ describe('receipt state machine', () => {
 });
 
 describe('reconcileOnStartup', () => {
-  function run(receipts: Receipt[], outcome: (r: Receipt) => ChainOutcome) {
+  function run(
+    receipts: Receipt[],
+    outcome: (r: Receipt) => ChainOutcome,
+    fails: (r: Receipt) => boolean = () => false,
+  ) {
     const saved: Receipt[] = [];
     const looked: string[] = [];
     const done = reconcileOnStartup({
@@ -119,7 +123,10 @@ describe('reconcileOnStartup', () => {
         inFlight: () => Promise.resolve(receipts),
         put: (r) => (saved.push(r), Promise.resolve()),
       },
-      lookup: (r) => (looked.push(r.id), Promise.resolve(outcome(r))),
+      lookup: (r) => (
+        looked.push(r.id),
+        fails(r) ? Promise.reject(new Error('rpc down')) : Promise.resolve(outcome(r))
+      ),
       now: () => NOW,
     });
     return { done, saved, looked };
@@ -152,6 +159,18 @@ describe('reconcileOnStartup', () => {
     expect(pending[0]?.signed).toEqual(signed);
     const failed = await run([at('unknown', { signed })], () => ({ status: 'failed' })).done;
     expect(failed[0]).toMatchObject({ status: 'failed', failureReason: 'SETTLEMENT_FAILED' });
+  });
+
+  it('one failed lookup leaves that receipt unknown and still reconciles the rest', async () => {
+    const { done } = run(
+      [at('submitted', { id: 'a', signed }), at('submitted', { id: 'b', signed })],
+      () => ({ status: 'settled', txHash: 'tx' }),
+      (r) => r.id === 'a',
+    );
+    expect((await done).map((r) => [r.id, r.status])).toEqual([
+      ['a', 'unknown'],
+      ['b', 'settled'],
+    ]);
   });
 
   it('persists every changed receipt and leaves unchanged ones alone', async () => {

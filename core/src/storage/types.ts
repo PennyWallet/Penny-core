@@ -2,7 +2,6 @@
  * Store and KeyStore interfaces. Amounts cross this boundary as AmountStr (Decision.md D8).
  *
  * Roadmap: R3.14 · Req: H1, H3 · Design: ARCHITECTURE.md §7.2
- * Status: scaffold stub. Implement per ROADMAP.md, then update ROADMAP.md.
  */
 
 import type { DeviceKey, Receipt, Settings, SiteRule, WalletRecord } from '../types.js';

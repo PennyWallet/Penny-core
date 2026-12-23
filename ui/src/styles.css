@@ -1,11 +1,10 @@
 /*
- * Penny design tokens and recipes ("night ledger", D27), shared by every Penny UI (the PWA today, the extension's
- * popup and approval window next). The full rules are in docs/design.md; read it before styling a screen.
+ * Penny design tokens and recipes ("night ledger", D27), shared by every Penny UI (the PWA and the extension's
+ * windows). The full rules are in docs/design.md; read it before styling a screen.
  *
  * Use: in a Tailwind 4 entry stylesheet, after `@import 'tailwindcss';`, add `@import '@penny/ui/styles.css';`.
  * The @source below makes Tailwind scan this package's components for class names wherever it is imported.
  *
- * Semantic tokens first (use these in new code), then the stone/orange remap that keeps older screens on-palette.
  * Contrast figures are WCAG ratios measured against --color-paper unless noted.
  *
  * Roadmap: R5.02, R5.16 · Design: Decision.md D27
@@ -56,10 +55,10 @@
   --text-body--line-height: 1.5rem;
   --text-lead: 1.0625rem; /* 17px row titles, emphasised body */
   --text-lead--line-height: 1.5rem;
-  --text-title: 1.875rem; /* 30px page titles (serif) */
+  --text-title: 1.875rem; /* 30px page titles (display face) */
   --text-title--line-height: 2.25rem;
   --text-title--letter-spacing: -0.015em;
-  --text-figure: 2.75rem; /* 44px balance, approval amount (serif) */
+  --text-figure: 2.75rem; /* 44px balance, approval amount (display face) */
   --text-figure--line-height: 1;
   --text-figure--letter-spacing: -0.025em;
 
@@ -92,30 +91,6 @@
   --color-danger-strong: #ffa99c; /* hover/pressed on the danger confirm button */
   --color-signal: #e9b44c; /* the TESTNET mark; on-accent text on it 10.5:1 */
 
-  /* Bridge: older screens use stone/orange utilities; these map them onto the palette above (50 = ground). */
-  --color-stone-50: #0e1311;
-  --color-stone-100: #1f2a25;
-  --color-stone-200: #26332d;
-  --color-stone-300: #3a4b43;
-  --color-stone-400: #6b7d74;
-  --color-stone-500: #93a69c;
-  --color-stone-600: #a6b7ae;
-  --color-stone-700: #b9c8c0;
-  --color-stone-800: #d3ddd7;
-  --color-stone-900: #e9f0eb;
-  --color-stone-950: #f4f8f5;
-  --color-orange-50: #10241c;
-  --color-orange-100: #173a2c;
-  --color-orange-200: #1f5340;
-  --color-orange-300: #2c7a5c;
-  --color-orange-400: #3fa57c;
-  --color-orange-500: #4fbf8f;
-  --color-orange-600: #57cb9b;
-  --color-orange-700: #5fd3a3;
-  --color-orange-800: #8be3bd;
-  --color-orange-900: #b5eed4;
-  --color-orange-950: #dcf7ea;
-
   /* ---- Shape and depth ----------------------------------------------------------------------------------- */
   /* Three radii only. */
   --radius-control: 0.5rem; /* buttons, inputs, chips */
@@ -141,7 +116,6 @@
   --animate-fade-in: fade-in var(--duration-settle) var(--ease-out) backwards;
   --animate-sheet-up: sheet-up var(--duration-sheet) var(--ease-out) backwards;
   --animate-sheet-pop: sheet-pop var(--duration-sheet) var(--ease-out) backwards;
-  --animate-meter-fill: meter-fill var(--duration-meter) var(--ease-out) backwards;
   /* A state that replaces another (Checking → Paying → Paid): a short fade and 2px settle, once. */
   --animate-swap: swap var(--duration-quick) var(--ease-out) backwards;
   /* The success tick draws itself once (paths need pathLength="1"). */
@@ -187,11 +161,6 @@
     from {
       opacity: 0;
       transform: translateY(12px) scale(0.985);
-    }
-  }
-  @keyframes meter-fill {
-    from {
-      transform: scaleX(0);
     }
   }
 }

@@ -2,7 +2,6 @@
  * ProtocolAdapter interface: each protocol only encodes/decodes; signing is shared.
  *
  * Roadmap: R3.05, R3.06 · Req: PAY1 · Design: ARCHITECTURE.md §6.2
- * Status: scaffold stub. Implement per ROADMAP.md, then update ROADMAP.md.
  */
 
 import type { PaymentRequest, Receipt, SignedPayment } from '../types.js';

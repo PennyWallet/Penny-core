@@ -2,7 +2,7 @@
  * Penny data models. Source: ARCHITECTURE.md §7.1 (keep them in sync).
  *
  * Roadmap: R3.01 · Design: ARCHITECTURE.md §7, FLOW.md §4
- * Status: drafted in the scaffold. Changing a model also means updating ARCHITECTURE.md §7 and ROADMAP.md.
+ * Changing a model also means updating ARCHITECTURE.md §7 and ROADMAP.md.
  *
  * Money rule (Decision.md D8): `Amount` is bigint INSIDE core. Anything crossing a boundary
  * (messages, storage, HTTP, files) uses `AmountStr` via serializeAmount / parseAmount.
@@ -41,7 +41,7 @@ export interface PaymentRequest {
   resourceUrl: string;
   /** scheme + host of the final URL; the key for site rules. */
   origin: string;
-  /** Registrable domain, punycode if internationalized (E13). */
+  /** Host name of the final URL, punycode if internationalized (E13). */
   displayDomain: string;
   /** Merchant-provided text. Untrusted: never render as HTML. */
   description?: string;

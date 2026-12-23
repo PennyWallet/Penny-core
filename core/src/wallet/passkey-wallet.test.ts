@@ -80,7 +80,7 @@ function harness(over: Partial<OnboardingKit> = {}, opts: { wallet?: WalletRecor
       }),
       get: vi.fn(() =>
         lastRule === undefined
-          ? Promise.reject(new Error('no rule'))
+          ? Promise.reject(new Error('Failed to fetch context rule 7: Error(Contract, #3000)'))
           : Promise.resolve({ result: lastRule }),
       ),
       remove: vi.fn(() => {
@@ -447,6 +447,25 @@ describe('addDevice', () => {
     await createPasskeyWallet(h.deps).addDevice(input);
     expect(h.kit.connectWallet).toHaveBeenCalledWith({ prompt: true });
   });
+
+  it("refuses another wallet's passkey, or none, before touching any rule", async () => {
+    for (const connected of [null, { credentialId: 'cred-2', contractId: 'COTHER' }]) {
+      const h = harness(
+        { contractId: undefined, connectWallet: () => Promise.resolve(connected) },
+        { wallet: WALLET },
+      );
+      await rejects(createPasskeyWallet(h.deps).addDevice(input), 'INVALID_REQUEST');
+      expect(h.kit.rules.add).not.toHaveBeenCalled();
+      expect(h.devices).toEqual([]);
+    }
+  });
+
+  it('a kit error while building the rule is a PennyError, and the key is removed', async () => {
+    const h = harness({}, { wallet: WALLET });
+    h.kit.rules.add = vi.fn(() => Promise.reject(new TypeError('fetch failed')));
+    await rejects(createPasskeyWallet(h.deps).addDevice(input), 'NETWORK_ERROR');
+    expect(h.keys.size).toBe(0);
+  });
 });
 
 describe('revokeDevice', () => {
@@ -503,6 +522,21 @@ describe('revokeDevice', () => {
       'SETTLEMENT_FAILED',
     );
     expect(kept.devices[0]?.revoked).toBe(false);
+  });
+
+  it('an unreadable chain is not proof: the device stays, and trying again finishes the revoke', async () => {
+    const { h, device } = await paired();
+    const read = vi.mocked(h.kit.rules.get);
+    const rule = await h.kit.rules.get(7);
+    read.mockResolvedValueOnce(rule).mockRejectedValueOnce(new TypeError('fetch failed'));
+    const w = createPasskeyWallet(h.deps);
+    await rejects(w.revokeDevice(device.id), 'NETWORK_ERROR');
+    expect(h.devices[0]?.revoked).toBe(false);
+    vi.mocked(h.kit.signAndSubmitAdmin).mockClear();
+    // The rule did go away on-chain: no second transaction, just the local record.
+    expect(await w.revokeDevice(device.id)).toEqual({ device: { ...device, revoked: true } });
+    expect(h.kit.signAndSubmitAdmin).not.toHaveBeenCalled();
+    expect(h.keys.has(device.id)).toBe(false);
   });
 
   it('a cancelled passkey prompt is USER_REJECTED', async () => {

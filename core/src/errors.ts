@@ -2,7 +2,6 @@
  * PennyError and the codes every failure maps to. Core never throws anything else across a package boundary.
  *
  * Roadmap: R3.01 · Design: ARCHITECTURE.md §10
- * Status: drafted in the scaffold.
  */
 
 export type PennyErrorCode =
