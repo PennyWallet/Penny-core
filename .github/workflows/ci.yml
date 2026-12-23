@@ -1,0 +1,16 @@
+# This repo only builds inside the hub's workspace, so the checks live there: typecheck, lint, tests, secret scan.
+# Editing needs the user's OK (hub Constraints.md §1.3).
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    uses: PennyWallet/Penny/.github/workflows/component.yml@main
+    with:
+      path: packages

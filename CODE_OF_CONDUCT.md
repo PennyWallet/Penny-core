@@ -25,7 +25,7 @@ Not acceptable:
 
 ## Enforcement
 
-Report unacceptable behavior to the maintainers privately: message the **Teescom** account on GitHub, or use "Report content" on the comment. Every report is reviewed promptly and fairly, and the reporter's privacy is respected.
+Report unacceptable behavior to the maintainers privately: use [Penny's private report form](https://github.com/PennyWallet/Penny/security/advisories/new) with "Conduct" in the title, or "Report content" on the comment. Every report is reviewed promptly and fairly, and the reporter's privacy is respected.
 
 Maintainers may edit or remove comments, commits, issues and pull requests that break this code, and may block contributors temporarily or permanently.
 
