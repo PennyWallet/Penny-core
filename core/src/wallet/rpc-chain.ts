@@ -47,7 +47,7 @@ export function parseSpendingLimitData(native: unknown): SpendingLimitData {
 export interface RpcChainOptions {
   /** The wallet the policy reads are for (it can change after onboarding). */
   walletContractId(): Promise<string | undefined>;
-  /** Pairing reads (R5.07) plug in here; until then they fail loudly. */
+  /** Replaces the built-in `get_context_rule` read, for tests. */
   rules?: RuleReader;
   server?: rpc.Server;
 }

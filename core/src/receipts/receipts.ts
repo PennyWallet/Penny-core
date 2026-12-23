@@ -105,7 +105,8 @@ export interface ReconcileDeps {
 
 /**
  * Settles every receipt left in flight by a crash or a closed worker. Never re-signs and never resends:
- * it only reads the chain (CH7).
+ * it only reads the chain (CH7). A lookup that fails leaves that receipt `unknown` for the next start and
+ * doesn't stop the others.
  */
 export async function reconcileOnStartup(deps: ReconcileDeps): Promise<Receipt[]> {
   const out: Receipt[] = [];
@@ -119,7 +120,7 @@ export async function reconcileOnStartup(deps: ReconcileDeps): Promise<Receipt[]
       // Signed: it may have reached the merchant. Only the chain can say.
       if (r.status === 'signing') r = transition(r, 'submitted', now);
       if (r.status === 'submitted') r = transition(r, 'unknown', now);
-      const outcome = await deps.lookup(r);
+      const outcome = await deps.lookup(r).catch((): ChainOutcome => ({ status: 'pending' }));
       if (outcome.status === 'settled')
         r = transition(r, 'settled', now, { txHash: outcome.txHash });
       else if (outcome.status === 'failed') {

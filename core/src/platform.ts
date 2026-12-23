@@ -2,7 +2,6 @@
  * Platform interface: everything environment-specific is injected (no DOM/Node imports in core).
  *
  * Roadmap: R3.17 · Design: ARCHITECTURE.md §6.8
- * Status: scaffold stub. Implement per ROADMAP.md, then update ROADMAP.md.
  */
 
 import type { KeyStore, Store } from './storage/types.js';

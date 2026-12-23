@@ -3,7 +3,6 @@
  * No Number/parseFloat/parseInt/Math.round here (lint-enforced).
  *
  * Roadmap: R3.02 · Design: ARCHITECTURE.md §7.1
- * Status: drafted in the scaffold; tests pending (amount.test.ts).
  */
 import type { Amount, AmountStr } from '../types.js';
 import { PennyError } from '../errors.js';

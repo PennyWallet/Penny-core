@@ -10,6 +10,7 @@ import { Dexie, type DexieOptions, type Table } from 'dexie';
 import { z } from 'zod';
 import { PennyError } from '../errors.js';
 import { parseAmount, serializeAmount } from '../money/amount.js';
+import { IN_FLIGHT_STATUSES, isFinal } from '../receipts/receipts.js';
 import {
   DEFAULTS,
   type DeviceKey,
@@ -34,8 +35,6 @@ const RECEIPT_STATUSES = [
   'failed',
   'unknown',
 ] as const satisfies readonly ReceiptStatus[];
-const IN_FLIGHT: readonly ReceiptStatus[] = ['queued', 'signing', 'submitted', 'unknown'];
-const FINAL: readonly ReceiptStatus[] = ['settled', 'paid_not_delivered', 'failed'];
 
 const storedReceipt = z.object({
   id: z.string(),
@@ -213,16 +212,13 @@ export function createDexieStore(db: PennyDb): Store {
       async inFlight() {
         const rows = await db.receipts
           .where('status')
-          .anyOf([...IN_FLIGHT])
+          .anyOf([...IN_FLIGHT_STATUSES])
           .toArray();
         return rows.sort((a, b) => a.createdAt - b.createdAt).map(rowToReceipt);
       },
       async clearHistory() {
         // E18: only finished payments. In-flight receipts hold signed payloads still needed to reconcile.
-        await db.receipts
-          .where('status')
-          .anyOf([...FINAL])
-          .delete();
+        await db.receipts.where('status').anyOf(RECEIPT_STATUSES.filter(isFinal)).delete();
       },
     },
     devices: {

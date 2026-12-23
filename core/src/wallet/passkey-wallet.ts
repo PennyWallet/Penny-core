@@ -1,8 +1,8 @@
 /**
  * Passkey wallet: create (deploy through /relay, fees sponsored, D24) and reconnect, via smart-account-kit.
  * Lives in core because the kit is a core dependency; only the PWA calls it, so the passkey is still used in
- * apps/web alone (D11). The kit is pointed at configured endpoints only: RPC and RELAYER_URL. Its indexer and
- * Horizon lookups are off (Constraints.md §3.2: no endpoints outside config; Horizon timed out in the spike).
+ * apps/web alone (D11). The kit is pointed at configured endpoints only (Constraints.md §3.2): RPC_URL,
+ * RELAYER_URL, HORIZON_URL (old creation transactions, D26) and INDEXER_URL (connecting from a new browser, T27).
  *
  * Roadmap: R5.03 · Req: W1, W2 · Design: ARCHITECTURE.md §8.1, Decision.md D11, D24
  */
@@ -147,9 +147,10 @@ export interface PasskeyWallet {
   }>;
   /**
    * Passkey prompt: removes the device's on-chain rule, so its key can no longer move money (L4). Confirms
-   * the rule is gone on-chain, then marks the device revoked and deletes its key if it lives here.
+   * the rule is gone on-chain, then marks the device revoked and deletes its key if it lives here. No `tx`
+   * when the rule was already gone (removed elsewhere, or an earlier try that couldn't be confirmed).
    */
-  revokeDevice(deviceId: string): Promise<{ device: DeviceKey; tx: string }>;
+  revokeDevice(deviceId: string): Promise<{ device: DeviceKey; tx?: string }>;
   /**
    * PWA /approve: passkey prompt adds a rule for ANOTHER device's public key (extension, CLI), after the user
    * checked the matching code. The cap may not exceed that surface's default. Returns the callback to send
@@ -209,6 +210,9 @@ function passkeyError(err: unknown): PennyError {
   return new PennyError('NETWORK_ERROR', 'Could not reach Stellar testnet', { cause: err });
 }
 
+/** The account's ContextRuleNotFound, as the kit reports it. Any other error says nothing about the rule. */
+const RULE_NOT_FOUND = /Error\(Contract, #3000\)/;
+
 export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
   const saveConnected = async (connected: ConnectWalletResult): Promise<WalletRecord> => {
     const existing = await deps.store.wallet.get();
@@ -224,10 +228,33 @@ export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
   };
   /** Admin calls sign with the passkey of this wallet; reconnect (one prompt) if the kit holds another. */
   const ensureConnected = async (contractId: string): Promise<void> => {
+    if (deps.kit.contractId === contractId) return;
+    let connected: ConnectWalletResult | null;
     try {
-      if (deps.kit.contractId !== contractId) await deps.kit.connectWallet({ prompt: true });
+      connected = await deps.kit.connectWallet({ prompt: true });
     } catch (err) {
       throw passkeyError(err);
+    }
+    // The user can pick any passkey: never change one wallet's rules and record it for another.
+    if (connected?.contractId !== contractId) {
+      throw new PennyError(
+        'INVALID_REQUEST',
+        "That passkey belongs to a different wallet. Use this wallet's passkey.",
+      );
+    }
+  };
+  /** True only when the chain says the rule doesn't exist; an unreadable chain throws. */
+  const ruleGone = async (ruleId: number): Promise<boolean> => {
+    try {
+      await deps.kit.rules.get(ruleId);
+      return false;
+    } catch (err) {
+      if (err instanceof Error && RULE_NOT_FOUND.test(err.message)) return true;
+      throw new PennyError(
+        'NETWORK_ERROR',
+        "Penny couldn't check the device on-chain. Try again in a moment.",
+        { cause: err },
+      );
     }
   };
   /** One passkey signature adds the rule; then the rule is read back and checked like a paired device does. */
@@ -235,27 +262,28 @@ export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
     contractId: string,
     d: { id: string; publicKey: string; surface: Surface; label: string; capPerPeriod: Amount },
   ): Promise<{ device: DeviceKey; tx: string }> => {
-    const add = await deps.kit.rules.add(
-      createCallContractContext(deps.config.usdcSac),
-      `dev:${d.id}`,
-      [
-        createEd25519Signer(
-          deps.config.ed25519Verifier,
-          StrKey.decodeEd25519PublicKey(d.publicKey),
-        ),
-      ],
-      new Map([
-        [
-          deps.config.spendingLimitPolicy,
-          deps.kit.convertPolicyParams(
-            'spending_limit',
-            createSpendingLimitParams(d.capPerPeriod, LEDGERS_PER_DAY),
-          ),
-        ],
-      ]),
-    );
+    let add: { result: { id: number } };
     let submitted: TransactionResult;
     try {
+      add = await deps.kit.rules.add(
+        createCallContractContext(deps.config.usdcSac),
+        `dev:${d.id}`,
+        [
+          createEd25519Signer(
+            deps.config.ed25519Verifier,
+            StrKey.decodeEd25519PublicKey(d.publicKey),
+          ),
+        ],
+        new Map([
+          [
+            deps.config.spendingLimitPolicy,
+            deps.kit.convertPolicyParams(
+              'spending_limit',
+              createSpendingLimitParams(d.capPerPeriod, LEDGERS_PER_DAY),
+            ),
+          ],
+        ]),
+      );
       submitted = await deps.kit.signAndSubmitAdmin(add as never);
     } catch (err) {
       throw passkeyError(err);
@@ -464,9 +492,16 @@ export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
       if (device === undefined) throw new PennyError('INVALID_REQUEST', 'Unknown device');
       if (device.revoked) throw new PennyError('DEVICE_REVOKED', 'This device is already revoked');
       await ensureConnected(wallet.contractId);
-      const remove = await deps.kit.rules.remove(device.contextRuleId);
+      const markRevoked = async (): Promise<DeviceKey> => {
+        const revoked: DeviceKey = { ...device, revoked: true };
+        await deps.store.devices.put(revoked);
+        await deps.keyStore.remove(device.id);
+        return revoked;
+      };
+      if (await ruleGone(device.contextRuleId)) return { device: await markRevoked() };
       let submitted: TransactionResult;
       try {
+        const remove = await deps.kit.rules.remove(device.contextRuleId);
         submitted = await deps.kit.signAndSubmitAdmin(remove as never);
       } catch (err) {
         throw passkeyError(err);
@@ -478,16 +513,9 @@ export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
         );
       }
       // Trust the chain, not our submit result: the rule must no longer be readable.
-      const stillThere = await deps.kit.rules.get(device.contextRuleId).then(
-        () => true,
-        () => false,
-      );
-      if (stillThere)
+      if (!(await ruleGone(device.contextRuleId)))
         throw new PennyError('SETTLEMENT_FAILED', 'The device rule is still on-chain');
-      const revoked: DeviceKey = { ...device, revoked: true };
-      await deps.store.devices.put(revoked);
-      await deps.keyStore.remove(device.id);
-      return { device: revoked, tx: submitted.hash };
+      return { device: await markRevoked(), tx: submitted.hash };
     },
   };
 }

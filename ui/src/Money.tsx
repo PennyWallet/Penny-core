@@ -1,7 +1,7 @@
 /**
  * An amount, already formatted by the caller with core's `formatUsdc` (one formatter for the whole app; this
  * package imports only types from core). Tabular lining digits so columns of amounts line up. The figure
- * inherits the surrounding face and size; wrap it in `.figure` (serif) for headline amounts.
+ * inherits the surrounding face and size; wrap it in `.figure` (the display face) for headline amounts.
  *
  * Roadmap: R5.02
  */
