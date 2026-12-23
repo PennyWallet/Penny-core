@@ -12,6 +12,7 @@ const USDC: Asset = { code: 'USDC', issuer: 'GISSUER', contract: 'CUSDC', decima
 
 const device: DeviceKey = {
   id: 'dev-web',
+  walletId: 'CWALLET',
   contextRuleId: 1,
   publicKey: 'GDEVICE',
   surface: 'web',

@@ -90,9 +90,9 @@ export function createWalletReader(deps: WalletReaderDeps): WalletReader {
       });
     },
 
-    async listDevices() {
+    async listDevices(contractId) {
       // The local mirror of the on-chain dev:<id> rules, refreshed by the PWA after admin changes.
-      return deps.store.devices.list();
+      return (await deps.store.devices.list()).filter((d) => d.walletId === contractId);
     },
 
     capUsage(device) {

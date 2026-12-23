@@ -1,6 +1,6 @@
 /**
  * ChainIo over Soroban RPC alone (no indexer, no Horizon): USDC balance, the spending-limit policy's state for
- * a device rule, and receipt lookups by tx hash. Read-only calls are simulations from a fixed, unfunded source
+ * a device rule, and receipt lookups by tx hash or signature nonce. Read-only calls are simulations from a fixed, unfunded source
  * account, as smart-account-kit does; nothing here signs or pays.
  *
  * Roadmap: R5.05 · Design: ARCHITECTURE.md §6.1, §6.4
@@ -23,6 +23,7 @@ import type { OnChainRule, RuleReader } from '../pairing/pairing.js';
 import type { ChainIo } from '../penny.js';
 import { rpcLedgerClock } from '../signing/expiry.js';
 import type { SpendingLimitData } from './cap-usage.js';
+import { findPayment } from './find-payment.js';
 import { rpcChainReader } from './wallet-service.js';
 
 /** Simulation source: any valid account ID works, it is never loaded or charged. */
@@ -147,14 +148,14 @@ export function rpcChainIo(config: PennyConfig, opts: RpcChainOptions): ChainIo 
     rules: opts.rules ?? { getRule },
     clock: rpcLedgerClock(server),
     async lookup(receipt) {
-      // Without a hash there is no RPC-only way to find the payment yet; stay "unknown", never guess "failed".
-      if (receipt.txHash === undefined) return { status: 'pending' };
+      if (receipt.txHash === undefined) return findPayment(server, receipt, TESTNET_PASSPHRASE);
       const tx = await server.getTransaction(receipt.txHash);
       if (tx.status === rpc.Api.GetTransactionStatus.SUCCESS) {
         return { status: 'settled', txHash: receipt.txHash };
       }
       if (tx.status === rpc.Api.GetTransactionStatus.FAILED) return { status: 'failed' };
-      return { status: 'pending' };
+      // Not under that hash: it may be too new, never sent, or sent as another transaction.
+      return findPayment(server, receipt, TESTNET_PASSPHRASE);
     },
   };
 }

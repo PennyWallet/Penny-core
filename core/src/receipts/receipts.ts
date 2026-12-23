@@ -103,6 +103,40 @@ export interface ReconcileDeps {
   now(): EpochMs;
 }
 
+/** Asks the chain about one `unknown` receipt. A failed lookup changes nothing. */
+async function resolveUnknown(
+  deps: Pick<ReconcileDeps, 'lookup'>,
+  r: Receipt,
+  now: EpochMs,
+): Promise<Receipt> {
+  const outcome = await deps.lookup(r).catch((): ChainOutcome => ({ status: 'pending' }));
+  if (outcome.status === 'settled')
+    return transition(r, 'settled', now, { txHash: outcome.txHash });
+  if (outcome.status === 'failed')
+    return transition(r, 'failed', now, { failureReason: 'SETTLEMENT_FAILED' });
+  return r;
+}
+
+/** Older receipts are only looked up on startup, so one the chain can't answer isn't asked about forever. */
+export const RECHECK_WINDOW_MS = 10 * 60 * 1000;
+
+/**
+ * For a running app: a payment whose answer got lost can land, or expire, minutes later. Touches only `unknown`
+ * receipts, because the pipeline may still be working on any other one. Returns the ones that changed.
+ */
+export async function recheckUnknown(deps: ReconcileDeps): Promise<Receipt[]> {
+  const out: Receipt[] = [];
+  for (const r of await deps.receipts.inFlight()) {
+    const now = deps.now();
+    if (r.status !== 'unknown' || now - r.createdAt > RECHECK_WINDOW_MS) continue;
+    const next = await resolveUnknown(deps, r, now);
+    if (next === r) continue;
+    await deps.receipts.put(next);
+    out.push(next);
+  }
+  return out;
+}
+
 /**
  * Settles every receipt left in flight by a crash or a closed worker. Never re-signs and never resends:
  * it only reads the chain (CH7). A lookup that fails leaves that receipt `unknown` for the next start and
@@ -120,12 +154,7 @@ export async function reconcileOnStartup(deps: ReconcileDeps): Promise<Receipt[]
       // Signed: it may have reached the merchant. Only the chain can say.
       if (r.status === 'signing') r = transition(r, 'submitted', now);
       if (r.status === 'submitted') r = transition(r, 'unknown', now);
-      const outcome = await deps.lookup(r).catch((): ChainOutcome => ({ status: 'pending' }));
-      if (outcome.status === 'settled')
-        r = transition(r, 'settled', now, { txHash: outcome.txHash });
-      else if (outcome.status === 'failed') {
-        r = transition(r, 'failed', now, { failureReason: 'SETTLEMENT_FAILED' });
-      }
+      r = await resolveUnknown(deps, r, now);
     }
     if (r !== original) await deps.receipts.put(r);
     out.push(r);

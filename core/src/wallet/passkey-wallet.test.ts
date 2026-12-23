@@ -358,6 +358,7 @@ describe('addDevice', () => {
     });
     expect(device).toEqual({
       id: 'web-abc123',
+      walletId: WALLET.contractId,
       contextRuleId: 7,
       publicKey: pk,
       surface: 'web',
@@ -488,6 +489,16 @@ describe('revokeDevice', () => {
     expect(r).toEqual({ device: { ...device, revoked: true }, tx: HASH });
     expect(h.devices).toEqual([{ ...device, revoked: true }]);
     expect(h.keys.has(device.id)).toBe(false);
+  });
+
+  it("never touches a rule for another wallet's device", async () => {
+    const { h, device } = await paired();
+    h.devices[0] = { ...device, walletId: 'CANOTHER' };
+    await rejects(createPasskeyWallet(h.deps).revokeDevice(device.id), 'INVALID_REQUEST');
+    expect(h.kit.rules.remove).not.toHaveBeenCalled();
+    expect(h.kit.signAndSubmitAdmin).not.toHaveBeenCalled();
+    expect(h.devices[0].revoked).toBe(false);
+    expect(h.keys.has(device.id)).toBe(true);
   });
 
   it('refuses unknown or already revoked devices without signing', async () => {

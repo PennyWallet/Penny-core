@@ -147,6 +147,8 @@ export interface WalletRecord {
 
 export interface DeviceKey {
   id: string;
+  /** The wallet (C-address) whose rule this is. Rule IDs repeat across wallets (D31), so without it a device is never used. */
+  walletId?: string;
   /** On-chain context rule ID. */
   contextRuleId: number;
   /** Ed25519 public key. */

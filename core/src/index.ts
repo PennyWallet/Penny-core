@@ -42,6 +42,7 @@ export {
   type WalletAdmin,
   type WalletReader,
 } from './wallet/wallet-service.js';
+export { activeDevice, walletDevices } from './wallet/devices.js';
 export type { SpendingLimitData } from './wallet/cap-usage.js';
 export {
   parseContextRule,

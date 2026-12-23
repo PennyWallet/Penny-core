@@ -21,10 +21,11 @@ import type { Platform } from './platform.js';
 import { createX402Adapter } from './protocols/x402.js';
 import { createX402PaymentBuilder } from './protocols/x402-payment.js';
 import { createPaymentQueue } from './queue/payment-queue.js';
-import { reconcileOnStartup, type ChainOutcome } from './receipts/receipts.js';
+import { recheckUnknown, reconcileOnStartup, type ChainOutcome } from './receipts/receipts.js';
 import type { LedgerClock } from './signing/expiry.js';
 import { createDeviceSigner, type DeviceSigner } from './signing/signer.js';
 import type { Asset, DeviceKey, Receipt, Surface } from './types.js';
+import { activeDevice } from './wallet/devices.js';
 import { revokedOrSame } from './wallet/revocation.js';
 import {
   createWalletReader,
@@ -55,6 +56,8 @@ export interface Penny {
     list(opts?: { limit?: number; origin?: string }): Promise<Receipt[]>;
     /** Run once on startup (the extension worker can die mid-payment). */
     reconcile(): Promise<Receipt[]>;
+    /** Looks up recent payments with an unknown result again; returns those now settled or failed. */
+    recheck(): Promise<Receipt[]>;
     clearHistory(): Promise<void>;
   };
 }
@@ -99,9 +102,7 @@ export function createPenny(platform: Platform, config: PennyConfig, chain: Chai
     return s;
   };
   const deviceFor = async (surface: Surface): Promise<DeviceKey> => {
-    const device = (await platform.store.devices.list()).find(
-      (d) => d.surface === surface && !d.revoked,
-    );
+    const device = await activeDevice(platform.store, surface);
     if (device === undefined) {
       throw new PennyError('DEVICE_REVOKED', `This ${surface} is not paired with a wallet`);
     }
@@ -175,6 +176,12 @@ export function createPenny(platform: Platform, config: PennyConfig, chain: Chai
       clearHistory: () => platform.store.receipts.clearHistory(),
       reconcile: () =>
         reconcileOnStartup({
+          receipts: platform.store.receipts,
+          lookup: chain.lookup,
+          now: platform.now,
+        }),
+      recheck: () =>
+        recheckUnknown({
           receipts: platform.store.receipts,
           lookup: chain.lookup,
           now: platform.now,

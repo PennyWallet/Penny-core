@@ -7,6 +7,7 @@ import type { DeviceKey } from '../src/types.js';
 
 export const DEVICE: DeviceKey = {
   id: 'dev-ext',
+  walletId: 'CWALLET',
   contextRuleId: 2,
   publicKey: 'GAFDJKE6M6WVOE2UGX67EIIYP5HXL7625W5DIYXJTFKX7R4VQIF2YFVX',
   surface: 'extension',
