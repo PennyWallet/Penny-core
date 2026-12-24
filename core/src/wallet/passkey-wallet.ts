@@ -6,7 +6,7 @@
  *
  * Roadmap: R5.03 · Req: W1, W2 · Design: ARCHITECTURE.md §8.1, Decision.md D11, D24
  */
-import { StrKey } from '@stellar/stellar-sdk';
+import { StrKey, type rpc } from '@stellar/stellar-sdk';
 import {
   createCallContractContext,
   createEd25519Signer,
@@ -31,6 +31,7 @@ import type { PennyConfig } from '../config/schema.js';
 import { TESTNET_PASSPHRASE } from '../config/networks.js';
 import { PennyError } from '../errors.js';
 import type { WalletHandoff } from './handoff.js';
+import { createRecovery, walletMadeWith, type Recovery } from './recovery.js';
 import {
   verifyPairing,
   type OnChainRule,
@@ -58,6 +59,13 @@ export interface OnboardingKit {
     options: { prompt: true } | { credentialId: string; contractId: string; fresh: true },
   ): Promise<ConnectWalletResult | null>;
   readonly contractId: string | undefined;
+  readonly credentialId: string | undefined;
+  readonly deployerPublicKey: string;
+  readonly networkPassphrase: string;
+  readonly rpc: Pick<rpc.Server, 'getLedgerEntries'>;
+  readonly credentials: {
+    create(options: { nickname: string; appName: string }): Promise<StoredCredential>;
+  };
   readonly rules: {
     add(
       contextType: ReturnType<typeof createCallContractContext>,
@@ -122,7 +130,7 @@ export function createPasskeyKit(config: PennyConfig, opts: PasskeyKitOptions): 
   });
 }
 
-export interface PasskeyWallet {
+export interface PasskeyWallet extends Recovery {
   /** Passkey prompt, then deploy through /relay. Resolves once the wallet is on-chain and saved. */
   create(label: string): Promise<{ wallet: WalletRecord; deployTx: string }>;
   /** Passkey prompt; reconnects a wallet this browser has created or connected before. */
@@ -131,7 +139,8 @@ export interface PasskeyWallet {
    * The wallet's public birth facts, for opening it in another browser (D26). Only a browser that created or
    * verified the wallet has them.
    */
-  exportHandoff(): Promise<WalletHandoff>;
+  /** Pass a backup passkey's ID to get its recovery link instead (only in a browser that added or used it). */
+  exportHandoff(credentialId?: string): Promise<WalletHandoff>;
   /**
    * Another browser's handoff: stored as an unverified claim, then the kit checks it on-chain and asks for a
    * fresh passkey assertion for exactly that credential. Nothing is saved if any check fails.
@@ -165,7 +174,10 @@ export interface PasskeyWalletDeps {
   kit: OnboardingKit;
   store: Pick<Store, 'wallet' | 'devices'>;
   keyStore: KeyStore;
-  config: Pick<PennyConfig, 'usdcSac' | 'ed25519Verifier' | 'spendingLimitPolicy'>;
+  config: Pick<
+    PennyConfig,
+    'usdcSac' | 'ed25519Verifier' | 'webauthnVerifier' | 'spendingLimitPolicy'
+  >;
   /** The kit's own credential storage (the same instance the kit uses), for the handoff (D26). */
   kitStorage?: Pick<StorageAdapter, 'get' | 'save' | 'delete'>;
   now(): EpochMs;
@@ -177,6 +189,12 @@ const randomHex6 = (): string =>
   Array.from(crypto.getRandomValues(new Uint8Array(3)), (b) =>
     b.toString(16).padStart(2, '0'),
   ).join('');
+
+/**
+ * The kit puts the name, a timestamp and a random number in the passkey's user ID, and WebAuthn refuses one over
+ * 64 bytes: that leaves about 27 for the name.
+ */
+const MAX_NAME_BYTES = 24;
 
 /** One day of ledgers: the spending-limit window (rolling, spike R2.03). */
 const PERIOD_SECONDS = 86_400;
@@ -325,10 +343,12 @@ export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
     return { device, tx: submitted.hash };
   };
   return {
+    ...createRecovery({ ...deps, ensureConnected, passkeyError, ruleGone }),
+
     async create(label) {
       const name = label.trim();
-      if (name.length === 0 || name.length > 64) {
-        throw new PennyError('INVALID_REQUEST', 'Wallet name must be 1–64 characters');
+      if (name.length === 0 || new TextEncoder().encode(name).length > MAX_NAME_BYTES) {
+        throw new PennyError('INVALID_REQUEST', 'Use a shorter wallet name (up to 24 letters)');
       }
       let created: CreateWalletResult & { submitResult?: TransactionResult };
       try {
@@ -369,11 +389,11 @@ export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
       return saveConnected(connected);
     },
 
-    async exportHandoff() {
+    async exportHandoff(credentialId) {
       const wallet = await deps.store.wallet.get();
       if (wallet === undefined) throw new PennyError('INVALID_REQUEST', 'No wallet set up yet');
-      const stored =
-        wallet.credentialId === undefined ? null : await deps.kitStorage?.get(wallet.credentialId);
+      const id = credentialId ?? wallet.credentialId;
+      const stored = id === undefined ? null : await deps.kitStorage?.get(id);
       if (
         !stored ||
         stored.contractId !== wallet.contractId ||
@@ -393,6 +413,17 @@ export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
         birthWasmHash: stored.birthWasmHash,
         creationTransactionHash: stored.creationTransactionHash,
         creationLedger: stored.creationLedger,
+        // Opened here with a backup passkey: the next browser needs to know which rule holds it.
+        ...(stored.isPrimary === false &&
+        stored.contextRuleId !== undefined &&
+        stored.birthConstructorArgsHash !== undefined
+          ? {
+              backup: {
+                ruleId: stored.contextRuleId,
+                constructorArgsHash: stored.birthConstructorArgsHash,
+              },
+            }
+          : {}),
       };
     },
 
@@ -403,6 +434,21 @@ export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
       // A record this browser already has (created or verified here) is never overwritten by a claim.
       const existing = await storage.get(h.credentialId);
       const savedClaim = existing === null;
+      if (savedClaim && h.backup !== undefined) {
+        // Anyone can add your public passkey to a wallet of theirs and send you its link. A passkey that made
+        // a wallet of its own is never a backup, so such a link is refused.
+        let own: string | undefined;
+        try {
+          own = await walletMadeWith(deps.kit, h.credentialId);
+        } catch (err) {
+          throw passkeyError(err);
+        }
+        if (own !== undefined)
+          throw new PennyError(
+            'INVALID_REQUEST',
+            "This link isn't safe: it uses the main passkey of a different wallet. Don't use it.",
+          );
+      }
       if (savedClaim) {
         // No birthConstructorArgsHash: the kit treats this as unapproved and verifies everything (D26).
         const claim: StoredCredential = {
@@ -414,6 +460,15 @@ export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
           birthWasmHash: h.birthWasmHash,
           creationTransactionHash: h.creationTransactionHash,
           creationLedger: h.creationLedger,
+          // A backup isn't in the wallet's creation, so the kit checks that by hash, then the live rule.
+          ...(h.backup === undefined
+            ? {}
+            : {
+                isPrimary: false,
+                associationVerified: true,
+                contextRuleId: h.backup.ruleId,
+                birthConstructorArgsHash: h.backup.constructorArgsHash,
+              }),
         };
         await storage.save(claim);
       }

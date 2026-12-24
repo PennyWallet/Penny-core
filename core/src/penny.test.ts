@@ -40,6 +40,7 @@ function setup(fetchImpl: typeof fetch = () => Promise.resolve(new Response('ok'
       latestLedger: () => Promise.resolve(1),
     },
     rules: { getRule: () => Promise.resolve(undefined) },
+    listRules: () => Promise.resolve([]),
     clock: { recentCloses: () => Promise.resolve([]) },
     lookup: (r) => (lookups.push(r.id), Promise.resolve({ status: 'settled', txHash: 'tx' })),
   };

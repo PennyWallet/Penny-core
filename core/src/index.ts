@@ -25,14 +25,11 @@ export {
   TESTNET_USDC,
 } from './config/networks.js';
 
-// Storage (browser surfaces; the CLI brings its own Store)
+// Storage: Dexie for browsers; row formats and a secret-backed key store for the CLI's file store
 export type { KeyStore, Store } from './storage/types.js';
-export {
-  createDexieKeyStore,
-  createDexieStore,
-  DEFAULT_SETTINGS,
-  PennyDb,
-} from './storage/dexie-store.js';
+export { createDexieKeyStore, createDexieStore, PennyDb } from './storage/dexie-store.js';
+export { DEFAULT_SETTINGS, storeRows } from './storage/rows.js';
+export { createSecretKeyStore, type SecretVault } from './storage/secret-key-store.js';
 
 // Chain access helpers, for building ChainIo
 export {
@@ -47,6 +44,7 @@ export type { SpendingLimitData } from './wallet/cap-usage.js';
 export {
   parseContextRule,
   parseSpendingLimitData,
+  type NamedRule,
   rpcChainIo,
   type RpcChainOptions,
 } from './wallet/rpc-chain.js';
@@ -65,8 +63,9 @@ export {
   parseHandoff,
   type WalletHandoff,
 } from './wallet/handoff.js';
+export type { WalletAccess } from './wallet/recovery.js';
 export { rpcLedgerClock, type LedgerClock, type LedgerRpc } from './signing/expiry.js';
-export type { ChainOutcome } from './receipts/receipts.js';
+export { IN_FLIGHT_STATUSES, type ChainOutcome } from './receipts/receipts.js';
 
 // Pairing: the PWA side reads the approve link; devices use penny.pairing
 export {

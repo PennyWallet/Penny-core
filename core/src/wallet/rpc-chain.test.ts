@@ -143,6 +143,53 @@ describe('rpcChainIo', () => {
   });
 });
 
+describe('listRules', () => {
+  const rule = (id: number) =>
+    nativeToScVal(
+      { context_type: ['Default'], id, name: `rule-${id}`, policies: [], signers: [] },
+      { type: { id: ['symbol', 'u32'] } },
+    );
+  const chain = (live: number[], count = live.length) =>
+    rpcChainIo(config, {
+      walletContractId: () => Promise.resolve(WALLET),
+      server: {
+        simulateTransaction: (tx: {
+          operations: {
+            func: { invokeContract: { functionName: unknown; args: { u32: number }[] } };
+          }[];
+        }) => {
+          const call = tx.operations[0]?.func.invokeContract;
+          if (String(call?.functionName) === 'get_context_rules_count')
+            return Promise.resolve({
+              transactionData: {},
+              result: { retval: xdr.ScVal.scvU32(count) },
+            });
+          const id = call?.args[0]?.u32 ?? -1;
+          return Promise.resolve(
+            !live.includes(id)
+              ? { error: 'HostError: Error(Contract, #3000)' }
+              : { transactionData: {}, result: { retval: rule(id) } },
+          );
+        },
+      } as never,
+    });
+
+  const ids = async (io: ReturnType<typeof chain>) => (await io.listRules(WALLET)).map((r) => r.id);
+
+  it('finds live rules whose IDs run past the count, as after a removal on testnet', async () => {
+    expect(await ids(chain([2, 3, 4]))).toEqual([2, 3, 4]);
+    expect(await ids(chain([0, 1]))).toEqual([0, 1]);
+    expect(await ids(chain([1, 7, 8, 30]))).toEqual([1, 7, 8, 30]);
+    expect(await ids(chain([]))).toEqual([]);
+  });
+
+  it('is an error, not a short list, when some rules are not found', async () => {
+    await expect(chain([0, 1], 3).listRules(WALLET)).rejects.toMatchObject({
+      code: 'NETWORK_ERROR',
+    });
+  });
+});
+
 describe('parseContextRule', () => {
   // The shape scValToNative gave for rule 1 of the spike wallet on testnet (2026-12-21).
   const native = {

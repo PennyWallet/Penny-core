@@ -53,6 +53,13 @@ export interface RpcChainOptions {
   server?: rpc.Server;
 }
 
+/** A rule with its on-chain name, e.g. `dev:web-1a2b3c`. */
+export type NamedRule = OnChainRule & { name: string };
+
+/** listRules reads this many rule IDs at a time, and gives up at MAX_RULE_ID (rules ever made, not live ones). */
+const RULE_SCAN_BATCH = 8;
+const MAX_RULE_ID = 400;
+
 const RULE_NOT_FOUND = /Error\(Contract, #3000\)/;
 
 const tagged = z
@@ -68,6 +75,7 @@ const tagged = z
 
 const contextRuleSchema = z.object({
   id: z.number().int().nonnegative(),
+  name: z.string(),
   context_type: tagged,
   signers: z.array(tagged),
   policies: z.array(z.string()),
@@ -77,7 +85,7 @@ const contextRuleSchema = z.object({
  * A context rule as `scValToNative` gives it (Soroban enums are `[tag, ...values]`), in the shape
  * `verifyPairing` checks. Anything unexpected is a network error, never a pass.
  */
-export function parseContextRule(native: unknown): OnChainRule {
+export function parseContextRule(native: unknown): NamedRule {
   const r = contextRuleSchema.safeParse(native);
   if (!r.success) throw new PennyError('NETWORK_ERROR', 'Unexpected context rule from the chain');
   // Bytes arrive as Buffers, which are Uint8Arrays: verifyPairing's byte check works on them as is.
@@ -87,56 +95,79 @@ export function parseContextRule(native: unknown): OnChainRule {
 export function rpcChainIo(config: PennyConfig, opts: RpcChainOptions): ChainIo {
   const server = opts.server ?? new rpc.Server(config.rpcUrl);
 
+  /** A read-only contract call, by simulation (never submitted). A contract error comes back as its text. */
+  async function read(op: xdr.Operation, what: string): Promise<{ value: unknown } | string> {
+    const tx = new TransactionBuilder(new Account(READ_SOURCE, '0'), {
+      fee: '100',
+      networkPassphrase: TESTNET_PASSPHRASE,
+    })
+      .addOperation(op)
+      .setTimeout(30)
+      .build();
+    let sim: rpc.Api.SimulateTransactionResponse;
+    try {
+      sim = await server.simulateTransaction(tx);
+    } catch (e) {
+      throw new PennyError('NETWORK_ERROR', 'Could not reach Stellar RPC', { cause: e });
+    }
+    if (rpc.Api.isSimulationError(sim)) return sim.error;
+    if (sim.result === undefined) throw new PennyError('NETWORK_ERROR', `Could not read ${what}`);
+    return { value: scValToNative(sim.result.retval) };
+  }
+
   async function spendingLimit(contextRuleId: number): Promise<SpendingLimitData> {
     const wallet = await opts.walletContractId();
     if (wallet === undefined) throw new PennyError('INVALID_REQUEST', 'No wallet set up yet');
-    const tx = new TransactionBuilder(new Account(READ_SOURCE, '0'), {
-      fee: '100',
-      networkPassphrase: TESTNET_PASSPHRASE,
-    })
-      .addOperation(
-        new Contract(config.spendingLimitPolicy).call(
-          'get_spending_limit_data',
-          xdr.ScVal.scvU32(contextRuleId),
-          new Address(wallet).toScVal(),
-        ),
-      )
-      .setTimeout(30)
-      .build();
-    let sim: rpc.Api.SimulateTransactionResponse;
-    try {
-      sim = await server.simulateTransaction(tx);
-    } catch (e) {
-      throw new PennyError('NETWORK_ERROR', 'Could not reach Stellar RPC', { cause: e });
-    }
-    if (rpc.Api.isSimulationError(sim) || sim.result === undefined) {
+    const answer = await read(
+      new Contract(config.spendingLimitPolicy).call(
+        'get_spending_limit_data',
+        xdr.ScVal.scvU32(contextRuleId),
+        new Address(wallet).toScVal(),
+      ),
+      'the spending limit',
+    );
+    if (typeof answer === 'string')
       throw new PennyError('NETWORK_ERROR', 'Could not read the spending limit');
-    }
-    return parseSpendingLimitData(scValToNative(sim.result.retval));
+    return parseSpendingLimitData(answer.value);
   }
 
-  /** `get_context_rule` on the smart account, by simulation (read-only, never submitted). */
-  async function getRule(contractId: string, ruleId: number): Promise<OnChainRule | undefined> {
-    const tx = new TransactionBuilder(new Account(READ_SOURCE, '0'), {
-      fee: '100',
-      networkPassphrase: TESTNET_PASSPHRASE,
-    })
-      .addOperation(new Contract(contractId).call('get_context_rule', xdr.ScVal.scvU32(ruleId)))
-      .setTimeout(30)
-      .build();
-    let sim: rpc.Api.SimulateTransactionResponse;
-    try {
-      sim = await server.simulateTransaction(tx);
-    } catch (e) {
-      throw new PennyError('NETWORK_ERROR', 'Could not reach Stellar RPC', { cause: e });
+  async function getRule(contractId: string, ruleId: number): Promise<NamedRule | undefined> {
+    const answer = await read(
+      new Contract(contractId).call('get_context_rule', xdr.ScVal.scvU32(ruleId)),
+      'the rule',
+    );
+    if (typeof answer !== 'string') return parseContextRule(answer.value);
+    // The account's ContextRuleNotFound (seen on testnet for removed and never-made rules): no such rule.
+    if (RULE_NOT_FOUND.test(answer)) return undefined;
+    throw new PennyError('NETWORK_ERROR', 'Could not read the rule');
+  }
+
+  /**
+   * The contract counts the rules it has now, not those ever made, and IDs are never reused: after a removal the
+   * live IDs run past the count (testnet, 2026-12-24: count 3, IDs 2, 3, 4). So look until all are found. A
+   * short list would hide a key that can still spend, so that is an error, never an answer.
+   */
+  async function listRules(contractId: string): Promise<NamedRule[]> {
+    const answer = await read(
+      new Contract(contractId).call('get_context_rules_count'),
+      'the rules',
+    );
+    const count = z
+      .number()
+      .int()
+      .nonnegative()
+      .safeParse(typeof answer === 'string' ? undefined : answer.value);
+    if (!count.success) throw new PennyError('NETWORK_ERROR', 'Could not read the rules');
+    const found: NamedRule[] = [];
+    for (let from = 0; found.length < count.data; from += RULE_SCAN_BATCH) {
+      if (from >= MAX_RULE_ID)
+        throw new PennyError('NETWORK_ERROR', "Could not read all of the wallet's rules");
+      const batch = await Promise.all(
+        Array.from({ length: RULE_SCAN_BATCH }, (_, i) => getRule(contractId, from + i)),
+      );
+      found.push(...batch.filter((r) => r !== undefined));
     }
-    if (rpc.Api.isSimulationError(sim)) {
-      // The account's ContextRuleNotFound (seen on testnet for removed and never-made rules): no such rule.
-      if (RULE_NOT_FOUND.test(sim.error)) return undefined;
-      throw new PennyError('NETWORK_ERROR', 'Could not read the rule');
-    }
-    if (sim.result === undefined) throw new PennyError('NETWORK_ERROR', 'Could not read the rule');
-    return parseContextRule(scValToNative(sim.result.retval));
+    return found;
   }
 
   return {
@@ -146,6 +177,7 @@ export function rpcChainIo(config: PennyConfig, opts: RpcChainOptions): ChainIo 
       networkPassphrase: TESTNET_PASSPHRASE,
     }),
     rules: opts.rules ?? { getRule },
+    listRules,
     clock: rpcLedgerClock(server),
     async lookup(receipt) {
       if (receipt.txHash === undefined) return findPayment(server, receipt, TESTNET_PASSPHRASE);
