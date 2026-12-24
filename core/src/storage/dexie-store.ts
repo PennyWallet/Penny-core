@@ -1,106 +1,22 @@
 /**
  * Browser Store on Dexie (ARCHITECTURE.md §7.2): tables receipts, devices, kv, keys.
- * Every Amount is stored as AmountStr (D8): bigint never reaches IndexedDB. Receipts keep the path only (E18).
- * Rows are validated with zod on the way out: storage is outside data, another version may have written it.
+ * What a row looks like, and its checks, are in rows.ts.
  *
  * Roadmap: R3.14 · Req: H1, H3 · Design: ARCHITECTURE.md §7.2
  */
 import { StrKey } from '@stellar/stellar-sdk';
 import { Dexie, type DexieOptions, type Table } from 'dexie';
-import { z } from 'zod';
 import { PennyError } from '../errors.js';
-import { parseAmount, serializeAmount } from '../money/amount.js';
 import { IN_FLIGHT_STATUSES, isFinal } from '../receipts/receipts.js';
 import {
-  DEFAULTS,
-  type DeviceKey,
-  type Receipt,
-  type ReceiptStatus,
-  type Settings,
-  type SiteRule,
-  type WalletRecord,
-} from '../types.js';
-import { TESTNET } from '../config/networks.js';
+  DEFAULT_SETTINGS,
+  RECEIPT_STATUSES,
+  storedWallet,
+  storeRows,
+  type StoredDevice,
+  type StoredReceipt,
+} from './rows.js';
 import type { KeyStore, Store } from './types.js';
-
-// ------------------------------------------------------------------ stored shapes (AmountStr, no bigint)
-
-const amountStr = z.string().regex(/^(0|[1-9][0-9]*)$/);
-const RECEIPT_STATUSES = [
-  'queued',
-  'signing',
-  'submitted',
-  'settled',
-  'paid_not_delivered',
-  'failed',
-  'unknown',
-] as const satisfies readonly ReceiptStatus[];
-
-const storedReceipt = z.object({
-  id: z.string(),
-  status: z.enum(RECEIPT_STATUSES),
-  protocol: z.enum(['x402', 'mpp']),
-  origin: z.string(),
-  displayDomain: z.string(),
-  resourcePath: z.string(),
-  asset: z.object({ code: z.string(), contract: z.string() }),
-  amount: amountStr,
-  payTo: z.string(),
-  signed: z
-    .object({
-      requestId: z.string(),
-      authEntriesXdr: z.array(z.string()),
-      retryHeaders: z.record(z.string(), z.string()),
-      deviceId: z.string(),
-      signedAt: z.number(),
-      expiresAtLedger: z.number(),
-    })
-    .optional(),
-  txHash: z.string().optional(),
-  failureReason: z.string().optional(),
-  deviceId: z.string(),
-  surface: z.enum(['web', 'extension', 'cli']),
-  createdAt: z.number(),
-  settledAt: z.number().optional(),
-});
-type StoredReceipt = z.infer<typeof storedReceipt>;
-
-const storedDevice = z.object({
-  id: z.string(),
-  walletId: z.string().optional(),
-  contextRuleId: z.number(),
-  publicKey: z.string(),
-  surface: z.enum(['web', 'extension', 'cli']),
-  label: z.string(),
-  capPerPeriod: amountStr,
-  periodSeconds: z.number(),
-  siteBudgetPerDay: amountStr,
-  revoked: z.boolean(),
-  createdAt: z.number(),
-});
-type StoredDevice = z.infer<typeof storedDevice>;
-
-const storedWallet = z.object({
-  contractId: z.string(),
-  credentialId: z.string().optional(),
-  network: z.literal('stellar:testnet'),
-  label: z.string(),
-  createdAt: z.number(),
-});
-const storedSettings = z.object({
-  autoPayLimit: amountStr,
-  defaultSiteBudgetPerDay: amountStr,
-  network: z.literal('stellar:testnet'),
-});
-const storedSiteRule = z.object({
-  origin: z.string(),
-  trusted: z.boolean(),
-  trustedUntil: z.number().optional(),
-  rejectCount: z.number(),
-  mutedUntil: z.number().optional(),
-  lastAutoPayAt: z.number().optional(),
-  updatedAt: z.number(),
-});
 
 interface KvRow {
   key: string;
@@ -120,50 +36,6 @@ interface KeyRow {
   keyPair: DeviceKeyPair;
   publicKey: string;
 }
-
-// ------------------------------------------------------------------ conversions
-
-/** Drops undefined optionals so stored rows and exactOptionalPropertyTypes agree. */
-function compact<T extends object>(o: T): T {
-  return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
-}
-
-function receiptToRow(r: Receipt): StoredReceipt {
-  if (r.resourcePath.includes('?') || r.resourcePath.includes('#')) {
-    throw new PennyError('INVALID_REQUEST', 'Receipts store the path only (E18)');
-  }
-  return compact({ ...r, amount: serializeAmount(r.amount) });
-}
-
-function rowToReceipt(raw: unknown): Receipt {
-  const row = storedReceipt.parse(raw);
-  return compact({ ...row, amount: parseAmount(row.amount, NO_CEILING) }) as Receipt;
-}
-
-// Stored amounts are not request amounts: caps and history can exceed the per-request sanity ceiling.
-const NO_CEILING = 2n ** 127n;
-
-function deviceToRow(d: DeviceKey): StoredDevice {
-  return compact({
-    ...d,
-    capPerPeriod: serializeAmount(d.capPerPeriod),
-    siteBudgetPerDay: serializeAmount(d.siteBudgetPerDay),
-  });
-}
-function rowToDevice(raw: unknown): DeviceKey {
-  const row = storedDevice.parse(raw);
-  return compact({
-    ...row,
-    capPerPeriod: parseAmount(row.capPerPeriod, NO_CEILING),
-    siteBudgetPerDay: parseAmount(row.siteBudgetPerDay, NO_CEILING),
-  }) as DeviceKey;
-}
-
-export const DEFAULT_SETTINGS: Settings = {
-  autoPayLimit: DEFAULTS.autoPayLimit,
-  defaultSiteBudgetPerDay: DEFAULTS.siteBudgetPerDay,
-  network: TESTNET,
-};
 
 // ------------------------------------------------------------------ database
 
@@ -208,11 +80,11 @@ export function createDexieStore(db: PennyDb): Store {
   return {
     receipts: {
       async put(receipt) {
-        await db.receipts.put(receiptToRow(receipt));
+        await db.receipts.put(storeRows.receipt.toRow(receipt));
       },
       async get(id) {
         const row = await db.receipts.get(id);
-        return row === undefined ? undefined : rowToReceipt(row);
+        return row === undefined ? undefined : storeRows.receipt.fromRow(row);
       },
       async list(opts = {}) {
         const rows =
@@ -221,14 +93,14 @@ export function createDexieStore(db: PennyDb): Store {
             : (await db.receipts.where('origin').equals(opts.origin).toArray()).sort(
                 (a, b) => b.createdAt - a.createdAt,
               );
-        return rows.slice(0, opts.limit ?? rows.length).map(rowToReceipt);
+        return rows.slice(0, opts.limit ?? rows.length).map(storeRows.receipt.fromRow);
       },
       async inFlight() {
         const rows = await db.receipts
           .where('status')
           .anyOf([...IN_FLIGHT_STATUSES])
           .toArray();
-        return rows.sort((a, b) => a.createdAt - b.createdAt).map(rowToReceipt);
+        return rows.sort((a, b) => a.createdAt - b.createdAt).map(storeRows.receipt.fromRow);
       },
       async clearHistory() {
         // E18: only finished payments. In-flight receipts hold signed payloads still needed to reconcile.
@@ -237,51 +109,41 @@ export function createDexieStore(db: PennyDb): Store {
     },
     devices: {
       async put(device) {
-        await db.devices.put(deviceToRow(device));
+        await db.devices.put(storeRows.device.toRow(device));
       },
       async list() {
-        return (await db.devices.toArray()).map(rowToDevice);
+        return (await db.devices.toArray()).map(storeRows.device.fromRow);
       },
     },
     wallet: {
       async get() {
         const v = await kvGet('wallet');
-        return v === undefined ? undefined : (compact(storedWallet.parse(v)) as WalletRecord);
+        return v === undefined ? undefined : storeRows.wallet.fromRow(v);
       },
       async set(w) {
-        await kvPut('wallet', compact(storedWallet.parse(w)));
+        await kvPut('wallet', storeRows.wallet.toRow(w));
       },
     },
     settings: {
       async get() {
         const v = await kvGet('settings');
-        if (v === undefined) return { ...DEFAULT_SETTINGS };
-        const s = storedSettings.parse(v);
-        return {
-          network: s.network,
-          autoPayLimit: parseAmount(s.autoPayLimit, NO_CEILING),
-          defaultSiteBudgetPerDay: parseAmount(s.defaultSiteBudgetPerDay, NO_CEILING),
-        };
+        return v === undefined ? { ...DEFAULT_SETTINGS } : storeRows.settings.fromRow(v);
       },
       async set(s) {
-        await kvPut('settings', {
-          network: s.network,
-          autoPayLimit: serializeAmount(s.autoPayLimit),
-          defaultSiteBudgetPerDay: serializeAmount(s.defaultSiteBudgetPerDay),
-        });
+        await kvPut('settings', storeRows.settings.toRow(s));
       },
     },
     siteRules: {
       async get(origin) {
         const v = await kvGet(SITE_PREFIX + origin);
-        return v === undefined ? undefined : (compact(storedSiteRule.parse(v)) as SiteRule);
+        return v === undefined ? undefined : storeRows.siteRule.fromRow(v);
       },
       async put(rule) {
-        await kvPut(SITE_PREFIX + rule.origin, compact(storedSiteRule.parse(rule)));
+        await kvPut(SITE_PREFIX + rule.origin, storeRows.siteRule.toRow(rule));
       },
       async list() {
         const rows = await db.kv.where('key').startsWith(SITE_PREFIX).toArray();
-        return rows.map((r) => compact(storedSiteRule.parse(r.value)) as SiteRule);
+        return rows.map((r) => storeRows.siteRule.fromRow(r.value));
       },
     },
   };

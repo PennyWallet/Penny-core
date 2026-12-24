@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { TESTNET_USDC } from '../config/networks.js';
-import { DEFAULT_SETTINGS } from '../storage/dexie-store.js';
+import { DEFAULT_SETTINGS } from '../storage/rows.js';
 import type { PaymentRequest, Receipt, ReceiptStatus, SiteRule } from '../types.js';
 import { DEVICE } from '../../test/devices.js';
 import { buildDecisionContext, siteSpentInLastDay } from './context.js';

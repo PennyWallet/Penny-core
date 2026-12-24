@@ -27,6 +27,7 @@ const HASH = 'a'.repeat(64);
 const CONFIG = {
   usdcSac: 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
   ed25519Verifier: 'CAAVTMCBXEIBPR64EAASKFXERVPYFZA2JYP5A3BG6PESWEFUJX5IHKN4',
+  webauthnVerifier: 'CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F',
   spendingLimitPolicy: 'CC3CEYQAP6NPNFIYSWL5MVZRCPJZGWX4XO7WDEJOUVGO2FZX5OONYPA5',
 };
 const WALLET: WalletRecord = {
@@ -57,6 +58,11 @@ function harness(over: Partial<OnboardingKit> = {}, opts: { wallet?: WalletRecor
   let lastRule: OnChainRule | undefined;
   const kit: OnboardingKit = {
     contractId: CONTRACT,
+    credentialId: 'cred-1',
+    deployerPublicKey: Keypair.random().publicKey(),
+    networkPassphrase: 'Test SDF Network ; September 2015',
+    rpc: { getLedgerEntries: () => Promise.resolve({ entries: [], latestLedger: 1 }) },
+    credentials: { create: () => Promise.reject(new Error('not used')) },
     createWallet: vi.fn(() =>
       Promise.resolve({
         rawResponse: {} as never,
@@ -189,7 +195,9 @@ describe('create', () => {
     const h = harness();
     const w = createPasskeyWallet(h.deps);
     await rejects(w.create('   '), 'INVALID_REQUEST');
-    await rejects(w.create('x'.repeat(65)), 'INVALID_REQUEST');
+    // The browser refuses a passkey whose user ID is over 64 bytes, and the kit adds up to 37 to the name.
+    await rejects(w.create('x'.repeat(25)), 'INVALID_REQUEST');
+    await rejects(w.create('é'.repeat(13)), 'INVALID_REQUEST');
     expect(h.kit.createWallet).not.toHaveBeenCalled();
   });
 });

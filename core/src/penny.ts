@@ -26,7 +26,9 @@ import type { LedgerClock } from './signing/expiry.js';
 import { createDeviceSigner, type DeviceSigner } from './signing/signer.js';
 import type { Asset, DeviceKey, Receipt, Surface } from './types.js';
 import { activeDevice } from './wallet/devices.js';
+import { describeAccess, type WalletAccess } from './wallet/recovery.js';
 import { revokedOrSame } from './wallet/revocation.js';
+import type { NamedRule } from './wallet/rpc-chain.js';
 import {
   createWalletReader,
   type ChainReader,
@@ -37,6 +39,8 @@ import {
 export interface ChainIo {
   reader: ChainReader;
   rules: RuleReader;
+  /** Every rule a wallet has now: its passkeys and devices, wherever they were added. */
+  listRules(contractId: string): Promise<NamedRule[]>;
   clock: LedgerClock;
   /** What the chain says about an in-flight receipt (by tx hash, or by expiry). */
   lookup(receipt: Receipt): Promise<ChainOutcome>;
@@ -52,6 +56,8 @@ export interface Penny {
     /** Checks the PWA's callback on-chain against this device's key. */
     verify(callback: unknown, publicKey: string): Promise<PairingCheck>;
   };
+  /** Every key that can act on the wallet, read from the chain (R8.03). */
+  access(): Promise<WalletAccess[]>;
   receipts: {
     list(opts?: { limit?: number; origin?: string }): Promise<Receipt[]>;
     /** Run once on startup (the extension worker can die mid-payment). */
@@ -169,6 +175,14 @@ export function createPenny(platform: Platform, config: PennyConfig, chain: Chai
           },
           chain.rules,
         ),
+    },
+
+    async access() {
+      const record = await platform.store.wallet.get();
+      if (record === undefined) throw new PennyError('INVALID_REQUEST', 'No wallet set up yet');
+      return (await chain.listRules(record.contractId)).map((r) =>
+        describeAccess(r, config.webauthnVerifier),
+      );
     },
 
     receipts: {

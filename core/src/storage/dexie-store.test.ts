@@ -10,7 +10,8 @@ import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { TESTNET_USDC } from '../config/networks.js';
 import type { DeviceKey, Receipt, ReceiptStatus } from '../types.js';
-import { createDexieKeyStore, createDexieStore, DEFAULT_SETTINGS, PennyDb } from './dexie-store.js';
+import { createDexieKeyStore, createDexieStore, PennyDb } from './dexie-store.js';
+import { DEFAULT_SETTINGS } from './rows.js';
 
 let db: PennyDb;
 let n = 0;
