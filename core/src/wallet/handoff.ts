@@ -26,6 +26,8 @@ export interface WalletHandoff {
   /** Lowercase hex hash of the transaction that created the wallet. */
   creationTransactionHash: string;
   creationLedger: number;
+  /** Set when the passkey is a backup (R8.03): the wallet's constructor hash and the rule holding this passkey. */
+  backup?: { ruleId: number; constructorArgsHash: string };
 }
 
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -43,6 +45,7 @@ const Wire = z.object({
   w: z.string().regex(HEX64),
   t: z.string().regex(HEX64),
   l: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  b: z.object({ r: z.number().int().positive(), a: z.string().regex(HEX64) }).optional(),
 });
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -79,6 +82,9 @@ export function encodeHandoff(h: WalletHandoff): string {
     w: h.birthWasmHash.toLowerCase(),
     t: h.creationTransactionHash.toLowerCase(),
     l: h.creationLedger,
+    ...(h.backup === undefined
+      ? {}
+      : { b: { r: h.backup.ruleId, a: h.backup.constructorArgsHash.toLowerCase() } }),
   };
   const parsed = Wire.safeParse(wire);
   if (!parsed.success) throw invalid(parsed.error);
@@ -114,6 +120,7 @@ export function parseHandoff(code: string): WalletHandoff {
     birthWasmHash: w.w,
     creationTransactionHash: w.t,
     creationLedger: w.l,
+    ...(w.b === undefined ? {} : { backup: { ruleId: w.b.r, constructorArgsHash: w.b.a } }),
   };
 }
 
