@@ -14,6 +14,7 @@ export * from './money/amount.js';
 export { createPenny, type ChainIo, type Penny } from './penny.js';
 export type { Logger, Platform } from './platform.js';
 export type { ApprovalResult, Approver, PennyFetchOptions } from './pipeline/fetch.js';
+export { headersForOtherSite, sameOrigin } from './pipeline/redirect.js';
 
 // Config
 export { configSchema, parseConfig, SERVER_ONLY_KEYS, type PennyConfig } from './config/schema.js';

@@ -150,6 +150,7 @@ export function createPenny(platform: Platform, config: PennyConfig, chain: Chai
             clock: chain.clock,
             context: { network: config.network, supportedAssets },
             now: platform.now,
+            ...(platform.exclusive === undefined ? {} : { exclusive: platform.exclusive }),
             logger: platform.logger,
           },
           url,
