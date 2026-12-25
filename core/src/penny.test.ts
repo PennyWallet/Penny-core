@@ -37,7 +37,6 @@ function setup(fetchImpl: typeof fetch = () => Promise.resolve(new Response('ok'
     reader: {
       usdcBalance: () => Promise.resolve({ amount: 0n, ledger: 1 }),
       spendingLimitData: () => Promise.reject(new Error('unused')),
-      latestLedger: () => Promise.resolve(1),
     },
     rules: { getRule: () => Promise.resolve(undefined) },
     listRules: () => Promise.resolve([]),

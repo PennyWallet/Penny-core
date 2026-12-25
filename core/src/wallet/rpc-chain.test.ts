@@ -43,7 +43,7 @@ const policyRetval = xdr.ScVal.scvMap([
 function fakeServer(over: Record<string, unknown> = {}) {
   return {
     simulateTransaction: vi.fn(() =>
-      Promise.resolve({ result: { retval: policyRetval, auth: [] } }),
+      Promise.resolve({ latestLedger: 2000, result: { retval: policyRetval, auth: [] } }),
     ),
     getTransaction: vi.fn(() =>
       Promise.resolve({ status: rpc.Api.GetTransactionStatus.NOT_FOUND }),
@@ -84,8 +84,24 @@ describe('rpcChainIo', () => {
       period_ledgers: 17280,
       spending_history: [{ amount: 500_000n, ledger_sequence: 1234 }],
       spending_limit: 50_000_000n,
+      ledger: 2000,
     });
     expect(server.simulateTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('needs no separate ledger call, and refuses an answer without a ledger number', async () => {
+    const getLatestLedger = vi.fn();
+    const read = (over: Record<string, unknown>) =>
+      rpcChainIo(config, {
+        walletContractId: () => Promise.resolve(WALLET),
+        server: fakeServer(over),
+      }).reader.spendingLimitData(3);
+    expect((await read({ getLatestLedger })).ledger).toBe(2000);
+    expect(getLatestLedger).not.toHaveBeenCalled();
+    const result = { retval: policyRetval, auth: [] };
+    await expect(
+      read({ simulateTransaction: () => Promise.resolve({ result }) }),
+    ).rejects.toMatchObject({ code: 'NETWORK_ERROR' });
   });
 
   it('a simulation error or a missing wallet is an error, never a zero', async () => {

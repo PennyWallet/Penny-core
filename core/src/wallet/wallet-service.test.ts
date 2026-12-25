@@ -9,23 +9,27 @@ import { describe, expect, it } from 'vitest';
 import { TESTNET_PASSPHRASE, TESTNET_USDC } from '../config/networks.js';
 import type { Receipt } from '../types.js';
 import { DEVICE } from '../../test/devices.js';
-import type { SpendingLimitData } from './cap-usage.js';
-import { createWalletReader, rpcChainReader, type ChainReader } from './wallet-service.js';
+import {
+  createWalletReader,
+  rpcChainReader,
+  type ChainReader,
+  type SpendingLimitRead,
+} from './wallet-service.js';
 
 function fakeChain(over: Partial<ChainReader> = {}) {
   const calls = { balance: 0, limit: 0 };
   const chain: ChainReader = {
     usdcBalance: () => (calls.balance++, Promise.resolve({ amount: 7_000_000n, ledger: 1 })),
-    spendingLimitData: (): Promise<SpendingLimitData> => (
+    spendingLimitData: (): Promise<SpendingLimitRead> => (
       calls.limit++,
       Promise.resolve({
         spending_limit: 50_000_000n,
         period_ledgers: 17_280,
         spending_history: [{ amount: 1_000_000n, ledger_sequence: 990 }],
         cached_total_spent: 1_000_000n,
+        ledger: 1000,
       })
     ),
-    latestLedger: () => Promise.resolve(1000),
     ...over,
   };
   return { chain, calls };
@@ -62,6 +66,17 @@ describe('wallet reader', () => {
     r.invalidate();
     await r.capUsage(DEVICE);
     expect(calls.limit).toBe(2);
+  });
+
+  it('counts the rolling window at the ledger the policy was read at', async () => {
+    const at = async (ledger: number) => {
+      const { chain } = fakeChain();
+      const data = { ...(await chain.spendingLimitData(1)), ledger };
+      const { r } = reader({ ...chain, spendingLimitData: () => Promise.resolve(data) });
+      return (await r.capUsage(DEVICE)).spent;
+    };
+    expect(await at(990 + 17_280)).toBe(1_000_000n);
+    expect(await at(990 + 17_280 + 1)).toBe(0n);
   });
 
   it('shares one read between concurrent callers', async () => {
@@ -110,7 +125,6 @@ describe('rpcChainReader', () => {
             : { latestLedger: 5, balanceEntry: { amount } },
         );
       },
-      getLatestLedger: () => Promise.resolve({ sequence: 9 }),
     },
     spendingLimit: () => Promise.reject(new Error('unused')),
   });
@@ -122,7 +136,6 @@ describe('rpcChainReader', () => {
       ledger: 5,
     });
     expect((await rpcChainReader({ ...opts, io: io() }).usdcBalance('C')).amount).toBe(0n);
-    expect(await rpcChainReader({ ...opts, io: io() }).latestLedger()).toBe(9);
   });
 
   it('rejects a malformed balance', async () => {
