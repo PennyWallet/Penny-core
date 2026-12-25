@@ -105,13 +105,23 @@ describe('dexie store', () => {
   it('clearHistory deletes finished receipts and keeps in-flight ones', async () => {
     const store = createDexieStore(db);
     for (const s of ['settled', 'failed', 'paid_not_delivered', 'submitted', 'unknown'] as const) {
-      await store.receipts.put(receipt(s, s));
+      await store.receipts.put(receipt(s, s, { createdAt: 1_000 }));
     }
-    await store.receipts.clearHistory();
+    await store.receipts.clearHistory(1_000);
     expect((await store.receipts.list()).map((r) => r.status).sort()).toEqual([
       'submitted',
       'unknown',
     ]);
+  });
+
+  it('clearHistory keeps payments newer than the cutoff, except failed ones', async () => {
+    const store = createDexieStore(db);
+    await store.receipts.put(receipt('at', 'settled', { createdAt: 1_000 }));
+    await store.receipts.put(receipt('after', 'settled', { createdAt: 1_001 }));
+    await store.receipts.put(receipt('undelivered', 'paid_not_delivered', { createdAt: 1_001 }));
+    await store.receipts.put(receipt('failed', 'failed', { createdAt: 1_001 }));
+    await store.receipts.clearHistory(1_000);
+    expect((await store.receipts.list()).map((r) => r.id).sort()).toEqual(['after', 'undelivered']);
   });
 
   it('round-trips devices with bigint caps', async () => {

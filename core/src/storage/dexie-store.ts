@@ -102,9 +102,13 @@ export function createDexieStore(db: PennyDb): Store {
           .toArray();
         return rows.sort((a, b) => a.createdAt - b.createdAt).map(storeRows.receipt.fromRow);
       },
-      async clearHistory() {
+      async clearHistory(before = Infinity) {
         // E18: only finished payments. In-flight receipts hold signed payloads still needed to reconcile.
-        await db.receipts.where('status').anyOf(RECEIPT_STATUSES.filter(isFinal)).delete();
+        await db.receipts
+          .where('status')
+          .anyOf(RECEIPT_STATUSES.filter(isFinal))
+          .and((r) => r.status === 'failed' || r.createdAt <= before)
+          .delete();
       },
     },
     devices: {

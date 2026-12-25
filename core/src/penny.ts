@@ -6,6 +6,7 @@
  * Roadmap: R3.17 · Design: ARCHITECTURE.md §6.1, §6.8
  */
 import type { PennyConfig } from './config/schema.js';
+import { DAY_MS } from './decide/context.js';
 import { TESTNET_PASSPHRASE } from './config/networks.js';
 import { PennyError } from './errors.js';
 import {
@@ -195,7 +196,8 @@ export function createPenny(platform: Platform, config: PennyConfig, chain: Chai
 
     receipts: {
       list: (opts) => platform.store.receipts.list(opts),
-      clearHistory: () => platform.store.receipts.clearHistory(),
+      // The last day's payments stay: each site's daily budget is counted from them.
+      clearHistory: () => platform.store.receipts.clearHistory(platform.now() - DAY_MS),
       reconcile: () =>
         reconcileOnStartup({
           receipts: platform.store.receipts,
