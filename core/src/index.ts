@@ -78,5 +78,5 @@ export {
   type RuleReader,
 } from './pairing/pairing.js';
 
-// Protocol adapter contract (for an MPP adapter later, P1)
+// Protocol adapter contract (x402 and MPP charge implement it)
 export type { ProtocolAdapter } from './protocols/types.js';

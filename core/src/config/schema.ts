@@ -50,6 +50,7 @@ export const SERVER_ONLY_KEYS = [
   'MERCHANT_ARTICLE_SECRET',
   'MERCHANT_AI_SECRET',
   'MERCHANT_FILES_SECRET',
+  'MPP_SECRET_KEY',
 ] as const;
 
 export interface PennyConfig {

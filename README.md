@@ -1,8 +1,8 @@
 # penny-core
 
-This repo holds `@penny/core` (payment pipeline, the x402 adapter, `decide()`, signer, pairing, receipts, data models) and `@penny/ui` (shared React components).
+This repo holds `@penny/core` (payment pipeline, the x402 and MPP adapters, `decide()`, signer, pairing, receipts, data models) and `@penny/ui` (shared React components).
 
-It is one of the component repos of **[Penny](https://github.com/PennyWallet/Penny)**, a wallet that pays HTTP 402 requests (x402) on **Stellar testnet** in USDC. It's mounted as a git submodule at `packages/` in the hub, and it **is not meant to be built on its own**: it depends on sibling workspace packages, the hub's `pnpm-workspace.yaml`, its lockfile and its TypeScript and ESLint config.
+It is one of the component repos of **[Penny](https://github.com/PennyWallet/Penny)**, a wallet that pays HTTP 402 requests (x402 and MPP) on **Stellar testnet** in USDC. It's mounted as a git submodule at `packages/` in the hub, and it **is not meant to be built on its own**: it depends on sibling workspace packages, the hub's `pnpm-workspace.yaml`, its lockfile and its TypeScript and ESLint config.
 
 ## Work on it
 

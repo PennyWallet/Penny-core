@@ -18,6 +18,9 @@ import {
 } from './pairing/pairing.js';
 import { pennyFetch, type PennyFetchOptions } from './pipeline/fetch.js';
 import type { Platform } from './platform.js';
+import { createMppPaymentBuilder } from './protocols/mpp-payment.js';
+import { createMppAdapter } from './protocols/mpp.js';
+import type { WalletPayer } from './protocols/wallet-signer.js';
 import { createX402Adapter } from './protocols/x402.js';
 import { createX402PaymentBuilder } from './protocols/x402-payment.js';
 import { createPaymentQueue } from './queue/payment-queue.js';
@@ -83,12 +86,14 @@ export function createPenny(platform: Platform, config: PennyConfig, chain: Chai
     logger: platform.logger,
   });
   const queue = createPaymentQueue();
-  const adapter = createX402Adapter({
+  const adapterOptions = {
     network: config.network,
     supportedAssets,
     now: platform.now,
     newId: () => crypto.randomUUID(),
-  });
+  };
+  // x402 first: a site that offers both is paid with x402.
+  const adapters = [createX402Adapter(adapterOptions), createMppAdapter(adapterOptions)];
   // One signer per device for the life of this instance, so its sign-once guard spans every fetch.
   const signers = new Map<string, DeviceSigner>();
   const signerFor = (device: DeviceKey): DeviceSigner => {
@@ -122,17 +127,19 @@ export function createPenny(platform: Platform, config: PennyConfig, chain: Chai
       const record = await platform.store.wallet.get();
       if (record === undefined) throw new PennyError('INVALID_REQUEST', 'No wallet set up yet');
       const device = await deviceFor(opts.surface);
+      const payer: WalletPayer = {
+        walletContractId: record.contractId,
+        rpcUrl: config.rpcUrl,
+        horizonUrl: config.horizonUrl,
+      };
       try {
         return await pennyFetch(
           {
             fetch: platform.fetch,
-            adapters: [adapter],
+            adapters,
             builders: {
-              x402: createX402PaymentBuilder({
-                walletContractId: record.contractId,
-                rpcUrl: config.rpcUrl,
-                horizonUrl: config.horizonUrl,
-              }),
+              x402: createX402PaymentBuilder(payer),
+              mpp: createMppPaymentBuilder({ ...payer, now: platform.now }),
             },
             wallet: record,
             walletReader: wallet,

@@ -6,12 +6,11 @@
  *
  * Roadmap: R3.13 · Req: PAY6 · Design: ARCHITECTURE.md §6.2, §6.5; docs/spike-notes.md V1
  */
-import { xdr } from '@stellar/stellar-sdk';
 import { x402Client, x402HTTPClient } from '@x402/core/client';
-import { ExactStellarScheme } from '@x402/stellar/exact/client';
 import { PennyError } from '../errors.js';
 import type { SigningSession } from '../signing/signer.js';
 import type { PaymentRequest } from '../types.js';
+import { walletScheme, type WalletPayer } from './wallet-signer.js';
 import type { X402Raw } from './x402.js';
 
 export interface BuiltPayment {
@@ -25,40 +24,13 @@ export type PaymentBuilder = (
   session: SigningSession,
 ) => Promise<BuiltPayment>;
 
-export function createX402PaymentBuilder(opts: {
-  walletContractId: string;
-  rpcUrl: string;
-  /** Configured Horizon (T26): the library reads ledger times there; without it, it picks its own default. */
-  horizonUrl: string;
-}): PaymentBuilder {
+export function createX402PaymentBuilder(opts: WalletPayer): PaymentBuilder {
   return async (req, session) => {
     if (req.protocol !== 'x402')
       throw new PennyError('UNSUPPORTED_PROTOCOL', 'Not an x402 request');
     const raw = req.raw as X402Raw;
-    const signedEntries: string[] = [];
-
-    const signer = {
-      address: opts.walletContractId,
-      signAuthEntry: () => {
-        // A C-address payer is signed through authorizeEntry; this path must never run.
-        throw new PennyError('SIGNING_FAILED', 'Unexpected G-account signing path');
-      },
-      authorizeEntry: async (
-        entry: xdr.SorobanAuthorizationEntry,
-        _s: unknown,
-        validUntil: number,
-      ) => {
-        const signed = await session.authorizeEntry(entry.toXDR('base64'), validUntil);
-        signedEntries.push(signed);
-        return xdr.SorobanAuthorizationEntry.fromXDR(signed, 'base64');
-      },
-    };
-    const client = new x402HTTPClient(
-      new x402Client().register(
-        req.network,
-        new ExactStellarScheme(signer as never, { url: opts.rpcUrl, horizonUrl: opts.horizonUrl }),
-      ),
-    );
+    const { scheme, signedEntries } = walletScheme(opts, session);
+    const client = new x402HTTPClient(new x402Client().register(req.network, scheme));
     // Only the option Penny validated and the user approved: the library may not pick another.
     const required = {
       ...(raw.paymentRequired as Record<string, unknown>),
