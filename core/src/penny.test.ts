@@ -6,6 +6,7 @@
 import { Keypair, StrKey } from '@stellar/stellar-sdk';
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { describe, expect, it } from 'vitest';
+import { DAY_MS, siteSpentInLastDay } from './decide/context.js';
 import { DEVICE } from '../test/devices.js';
 import * as core from './index.js';
 import { createDexieKeyStore, createDexieStore, PennyDb } from './storage/dexie-store.js';
@@ -156,6 +157,32 @@ describe('createPenny', () => {
     expect((await penny.receipts.reconcile()).map((x) => x.status)).toEqual(['settled']);
     expect(lookups).toEqual(['r1']);
     expect((await penny.receipts.list())[0]?.txHash).toBe('tx');
+  });
+
+  it("clearing history doesn't reset a site's daily budget", async () => {
+    const { penny, store } = setup(); // its clock says 1_000
+    const paid = (id: string, createdAt: number): Receipt => ({
+      id,
+      status: 'settled',
+      protocol: 'x402',
+      origin: 'https://x.test',
+      displayDomain: 'x.test',
+      resourcePath: '/a',
+      asset: { code: 'USDC', contract: CONFIG.usdcSac },
+      amount: 9_000_000n,
+      payTo: 'GM',
+      deviceId: DEVICE.id,
+      surface: 'web',
+      createdAt,
+    });
+    await store.receipts.put(paid('a day ago', 1_000 - DAY_MS));
+    await store.receipts.put(paid('just under a day', 1_001 - DAY_MS));
+    const spent = async () =>
+      siteSpentInLastDay(await store.receipts.list(), 'https://x.test', 1_000);
+    const before = await spent();
+    await penny.receipts.clearHistory();
+    expect((await penny.receipts.list()).map((r) => r.id)).toEqual(['just under a day']);
+    expect(await spent()).toBe(before);
   });
 });
 

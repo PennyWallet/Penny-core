@@ -20,7 +20,7 @@ import {
 } from '../types.js';
 import type { WalletReader } from '../wallet/wallet-service.js';
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+export const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface ContextDeps {
   wallet: Pick<WalletReader, 'balance' | 'capUsage'>;
