@@ -24,7 +24,7 @@ import type { ChainIo } from '../penny.js';
 import { rpcLedgerClock } from '../signing/expiry.js';
 import type { SpendingLimitData } from './cap-usage.js';
 import { findPayment } from './find-payment.js';
-import { rpcChainReader } from './wallet-service.js';
+import { rpcChainReader, type SpendingLimitRead } from './wallet-service.js';
 
 /** Simulation source: any valid account ID works, it is never loaded or charged. */
 const READ_SOURCE = Keypair.fromRawEd25519Seed(new Uint8Array(32).fill(7)).publicKey();
@@ -96,7 +96,10 @@ export function rpcChainIo(config: PennyConfig, opts: RpcChainOptions): ChainIo 
   const server = opts.server ?? new rpc.Server(config.rpcUrl);
 
   /** A read-only contract call, by simulation (never submitted). A contract error comes back as its text. */
-  async function read(op: xdr.Operation, what: string): Promise<{ value: unknown } | string> {
+  async function read(
+    op: xdr.Operation,
+    what: string,
+  ): Promise<{ value: unknown; ledger: number } | string> {
     const tx = new TransactionBuilder(new Account(READ_SOURCE, '0'), {
       fee: '100',
       networkPassphrase: TESTNET_PASSPHRASE,
@@ -112,10 +115,10 @@ export function rpcChainIo(config: PennyConfig, opts: RpcChainOptions): ChainIo 
     }
     if (rpc.Api.isSimulationError(sim)) return sim.error;
     if (sim.result === undefined) throw new PennyError('NETWORK_ERROR', `Could not read ${what}`);
-    return { value: scValToNative(sim.result.retval) };
+    return { value: scValToNative(sim.result.retval), ledger: sim.latestLedger };
   }
 
-  async function spendingLimit(contextRuleId: number): Promise<SpendingLimitData> {
+  async function spendingLimit(contextRuleId: number): Promise<SpendingLimitRead> {
     const wallet = await opts.walletContractId();
     if (wallet === undefined) throw new PennyError('INVALID_REQUEST', 'No wallet set up yet');
     const answer = await read(
@@ -128,7 +131,10 @@ export function rpcChainIo(config: PennyConfig, opts: RpcChainOptions): ChainIo 
     );
     if (typeof answer === 'string')
       throw new PennyError('NETWORK_ERROR', 'Could not read the spending limit');
-    return parseSpendingLimitData(answer.value);
+    // Without a real ledger number no past payment would count as recent, and the room left would look too big.
+    if (!Number.isInteger(answer.ledger) || answer.ledger <= 0)
+      throw new PennyError('NETWORK_ERROR', 'Could not read the current ledger');
+    return { ...parseSpendingLimitData(answer.value), ledger: answer.ledger };
   }
 
   async function getRule(contractId: string, ruleId: number): Promise<NamedRule | undefined> {

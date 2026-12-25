@@ -19,12 +19,14 @@ import {
 } from '../types.js';
 import { capUsageFromPolicy, estimateCapUsage, type SpendingLimitData } from './cap-usage.js';
 
+/** The policy's state with the ledger it was read at, so the rolling window needs no second call. */
+export type SpendingLimitRead = SpendingLimitData & { ledger: number };
+
 /** The chain reads core needs. Implemented with RPC + the kit; faked in tests. */
 export interface ChainReader {
   /** USDC balance of an account or contract, in base units, with the ledger it was read at. */
   usdcBalance(account: string): Promise<{ amount: Amount; ledger: number }>;
-  spendingLimitData(contextRuleId: number): Promise<SpendingLimitData>;
-  latestLedger(): Promise<number>;
+  spendingLimitData(contextRuleId: number): Promise<SpendingLimitRead>;
 }
 
 export interface WalletReader {
@@ -98,11 +100,8 @@ export function createWalletReader(deps: WalletReaderDeps): WalletReader {
     capUsage(device) {
       return cached(`cap:${device.id}`, async () => {
         try {
-          const [data, currentLedger] = await Promise.all([
-            deps.chain.spendingLimitData(device.contextRuleId),
-            deps.chain.latestLedger(),
-          ]);
-          const input = { device, data, currentLedger, now: deps.now() };
+          const data = await deps.chain.spendingLimitData(device.contextRuleId);
+          const input = { device, data, currentLedger: data.ledger, now: deps.now() };
           return capUsageFromPolicy(
             deps.secondsPerLedger === undefined
               ? input
@@ -130,9 +129,8 @@ export interface RpcAndKit {
       sac: Asset,
       networkPassphrase?: string,
     ): Promise<{ latestLedger: number; balanceEntry?: { amount: string } }>;
-    getLatestLedger(): Promise<{ sequence: number }>;
   };
-  spendingLimit(contextRuleId: number): Promise<SpendingLimitData>;
+  spendingLimit(contextRuleId: number): Promise<SpendingLimitRead>;
 }
 
 /**
@@ -161,8 +159,5 @@ export function rpcChainReader(opts: {
       return { amount: BigInt(raw), ledger: res.latestLedger };
     },
     spendingLimitData: (ruleId) => opts.io.spendingLimit(ruleId),
-    async latestLedger() {
-      return (await opts.io.rpc.getLatestLedger()).sequence;
-    },
   };
 }
