@@ -316,7 +316,8 @@ describe('penny.fetch pipeline', () => {
     const receipts = await h.store.receipts.list();
     expect(receipts.map((r) => [r.amount, r.status, r.failureReason ?? null]).sort()).toEqual(
       [
-        [500_000n, 'failed', 'PRICE_CHANGED'],
+        // Refused, but the site still holds the signed payment: the chain decides (D39).
+        [500_000n, 'unknown', 'PRICE_CHANGED'],
         [900_000n, 'settled', null],
       ].sort(),
     );
@@ -342,7 +343,10 @@ describe('penny.fetch pipeline', () => {
       ),
     ).toBe('MERCHANT_REJECTED');
     expect(h.asks).toHaveLength(1);
-    expect((await only(h.store)).failureReason).toBe('MERCHANT_REJECTED');
+    expect(await only(h.store)).toMatchObject({
+      status: 'unknown',
+      failureReason: 'MERCHANT_REJECTED',
+    });
   });
 
   it('settled but non-2xx becomes paid_not_delivered', async () => {
@@ -380,6 +384,129 @@ describe('penny.fetch pipeline', () => {
       status: 'failed',
       failureReason: 'SIGNING_FAILED',
     });
+  });
+
+  /** A shop that answers every unpaid request with a 0.09 quote and every paid one with `onPaid`. */
+  const busyShop = (target: Harness, onPaid: () => Response) => {
+    let taken = 0;
+    target.deps.fetch = (async (_input: unknown, init?: RequestInit) => {
+      await new Promise((r) => setTimeout(r, 1));
+      if (!new Headers(init?.headers).has('PAYMENT-SIGNATURE')) return quote('900000');
+      taken++;
+      return onPaid();
+    }) as typeof fetch;
+    return () => taken;
+  };
+  const page = (i: number) => `http://localhost:8799/p${i}`;
+  const total = async (store: Store) =>
+    (await store.receipts.list()).reduce((sum, r) => sum + r.amount, 0n);
+
+  it('30 requests at once from a trusted site: one automatic payment, then it asks', async () => {
+    h = harness([], { answers: Array.from({ length: 30 }, () => ({ approved: false })) });
+    await trust(h.store);
+    const taken = busyShop(h, () => paid());
+    const all = await Promise.all(
+      Array.from({ length: 30 }, (_, i) =>
+        code(pennyFetch(h.deps, page(i), undefined, { approver: h.approver, surface: 'web' })),
+      ),
+    );
+    expect(taken()).toBe(1);
+    expect(all.filter((c) => c === 'resolved')).toHaveLength(1);
+    expect(h.asks[0]?.decision).toEqual({ kind: 'ask', reason: 'rate_limited' });
+  });
+
+  it('approving 30 requests at once still stops at the 1 USDC site budget', async () => {
+    h = harness([], { balance: 50_000_000n });
+    const taken = busyShop(h, () => paid());
+    const all = await Promise.all(
+      Array.from({ length: 30 }, (_, i) =>
+        code(pennyFetch(h.deps, page(i), undefined, { approver: h.approver, surface: 'web' })),
+      ),
+    );
+    expect(taken()).toBe(11);
+    expect(await total(h.store)).toBe(9_900_000n);
+    expect(all.filter((c) => c === 'SITE_BUDGET_EXCEEDED')).toHaveLength(19);
+  });
+
+  it('two tabs sharing the store: only one pays automatically', async () => {
+    h = harness([], { answers: [{ approved: false }] });
+    await trust(h.store);
+    const taken = busyShop(h, () => paid());
+    let last: Promise<unknown> = Promise.resolve();
+    const exclusive = <T>(_name: string, work: () => Promise<T>): Promise<T> => {
+      const run = last.then(work);
+      last = run.catch(() => undefined);
+      return run;
+    };
+    // Each tab has its own queue; the store and the lock are shared.
+    const tabs = [0, 1].map(() => ({ ...h.deps, exclusive, queue: createPaymentQueue() }));
+    const codes = await Promise.all(
+      tabs.map((deps, i) =>
+        code(pennyFetch(deps, page(i), undefined, { approver: h.approver, surface: 'web' })),
+      ),
+    );
+    expect(taken()).toBe(1);
+    expect(codes.sort()).toEqual(['USER_REJECTED', 'resolved']);
+  });
+
+  it('a site that takes payments and answers 402 still uses up its budget', async () => {
+    h = harness([]);
+    await trust(h.store);
+    let now = NOW;
+    h.deps.now = () => now;
+    const taken = busyShop(h, () => quote('900000'));
+    const codes: string[] = [];
+    for (let i = 0; i < 30; i++) {
+      now += 11_000;
+      codes.push(
+        await code(
+          pennyFetch(h.deps, page(i), undefined, { approver: h.approver, surface: 'web' }),
+        ),
+      );
+    }
+    expect(taken()).toBe(11);
+    expect(codes.at(-1)).toBe('SITE_BUDGET_EXCEEDED');
+    expect((await h.store.receipts.inFlight()).length).toBe(11);
+  });
+
+  it("a redirect to another site doesn't get the caller's login", async () => {
+    const elsewhere = quote();
+    Object.defineProperty(elsewhere, 'url', { value: 'https://other.test/x' });
+    h = harness([elsewhere, paid()]);
+    await pennyFetch(
+      h.deps,
+      URL_,
+      { headers: { Authorization: 'Bearer abc', 'X-Api-Key': 'abc', Accept: 'text/csv' } },
+      { approver: h.approver, surface: 'cli' },
+    );
+    const sent = new Headers(h.calls[1]?.init?.headers);
+    expect([...sent.keys()].sort()).toEqual(['accept', 'payment-signature']);
+  });
+
+  it('the same site still gets them', async () => {
+    h = harness([quote(), paid()]);
+    await pennyFetch(
+      h.deps,
+      URL_,
+      { headers: { 'X-Api-Key': 'abc' } },
+      { approver: h.approver, surface: 'cli' },
+    );
+    expect(new Headers(h.calls[1]?.init?.headers).get('x-api-key')).toBe('abc');
+  });
+
+  it('a POST sent on to another site is refused before anything is asked or signed', async () => {
+    const elsewhere = quote();
+    Object.defineProperty(elsewhere, 'url', { value: 'https://other.test/x' });
+    h = harness([elsewhere]);
+    const p = pennyFetch(
+      h.deps,
+      URL_,
+      { method: 'POST', body: 'x' },
+      { approver: h.approver, surface: 'cli' },
+    );
+    expect(await code(p)).toBe('UNSUPPORTED_METHOD');
+    expect(h.asks).toEqual([]);
+    expect(h.builds).toEqual([]);
   });
 
   beforeEach(() => {

@@ -6,10 +6,10 @@
  *
  * Roadmap: R3.13 · Req: PAY3, PAY6, PAY8, PAY9 · Design: ARCHITECTURE.md §6.1, FLOW.md §3.3
  */
-import { buildDecisionContext, type ContextDeps } from '../decide/context.js';
+import { buildDecisionContext, siteSpentInLastDay, type ContextDeps } from '../decide/context.js';
 import { decide } from '../decide/decide.js';
 import { PennyError, type PennyErrorCode } from '../errors.js';
-import type { Logger } from '../platform.js';
+import type { Logger, Platform } from '../platform.js';
 import type { PaymentBuilder } from '../protocols/x402-payment.js';
 import { detectProtocol } from '../protocols/registry.js';
 import type { ProtocolAdapter } from '../protocols/types.js';
@@ -21,6 +21,7 @@ import type { DeviceSigner } from '../signing/signer.js';
 import type { Store } from '../storage/types.js';
 import type {
   Decision,
+  DecisionContext,
   DenyReason,
   DeviceKey,
   PaymentRequest,
@@ -30,6 +31,7 @@ import type {
   WalletRecord,
 } from '../types.js';
 import type { WalletReader } from '../wallet/wallet-service.js';
+import { headersForOtherSite, sameOrigin } from './redirect.js';
 import { retryInit } from './retry.js';
 import { withAutoPay, withRejection, withTrust } from './site-rules.js';
 
@@ -62,6 +64,8 @@ export interface PipelineDeps {
   clock: LedgerClock;
   context: Omit<ContextDeps, 'wallet' | 'queue' | 'store' | 'now' | 'walletContractId'>;
   now(): number;
+  /** Runs `work` alone among everything sharing this store (see Platform.exclusive). */
+  exclusive?: Platform['exclusive'];
   logger?: Logger;
 }
 
@@ -93,7 +97,16 @@ export async function pennyFetch(
   }
   // E9: the URL after redirects decides origin, site rules and where the paid retry goes.
   const finalUrl = first.url !== '' ? first.url : url;
-  return payFor(deps, first, finalUrl, init ?? {}, opts, false);
+  if (sameOrigin(url, finalUrl)) return payFor(deps, first, finalUrl, init ?? {}, opts, false);
+  // Redirected to another site: it doesn't get the caller's login, and never a repeated form or body.
+  if (method !== 'GET' && method !== 'HEAD') {
+    throw new PennyError(
+      'UNSUPPORTED_METHOD',
+      `This ${method} request was sent on to ${new URL(finalUrl).host}. Nothing was paid: call that address directly`,
+    );
+  }
+  const safe = { ...init, headers: headersForOtherSite(init?.headers) };
+  return payFor(deps, first, finalUrl, safe, opts, false);
 }
 
 async function payFor(
@@ -126,13 +139,8 @@ async function payFor(
   // A changed price always goes back to the user, even under the auto-pay limit, and the sheet says why.
   if (priceChanged && decision.kind !== 'deny') decision = { kind: 'ask', reason: 'price_changed' };
 
-  if (decision.kind === 'deny') {
-    throw new PennyError(DENY_CODES[decision.reason], `Payment refused: ${decision.reason}`, {
-      requestId: req.id,
-    });
-  }
-  if (decision.kind === 'ask') {
-    const answer = await opts.approver.ask(req, decision);
+  const askUser = async (ask: AskDecision): Promise<void> => {
+    const answer = await opts.approver.ask(req, ask);
     const now = deps.now();
     const rule = await deps.store.siteRules.get(req.origin);
     if (!answer.approved) {
@@ -140,6 +148,13 @@ async function payFor(
       throw new PennyError('USER_REJECTED', 'You declined this payment', { requestId: req.id });
     }
     if (answer.trustSite) await deps.store.siteRules.put(withTrust(rule, req.origin, now));
+  };
+
+  if (decision.kind === 'deny') throw denied(req, decision.reason);
+  let approved = false;
+  if (decision.kind === 'ask') {
+    await askUser(decision);
+    approved = true;
   }
 
   // Balance and cap were read before the approval wait; re-check against what is reserved NOW, so
@@ -157,37 +172,101 @@ async function payFor(
     }
   };
 
-  let outcome: { response: Response; receipt: Receipt };
-  try {
-    outcome = await deps.queue.enqueue(
+  const payInTurn = (): Promise<Sent | AskDecision> =>
+    deps.queue.enqueue(
       device.id,
       req,
-      () => signAndSend(deps, adapter, builder, req, device, finalUrl, init, opts.surface),
+      async () => {
+        const start = await claimSiteLimits(deps, ctx, req, device, opts.surface, approved);
+        if ('kind' in start) return start;
+        try {
+          return await signAndSend(deps, adapter, builder, req, device, finalUrl, init, start);
+        } finally {
+          // Again at the end: the 10 s between automatic payments count from when this one finished.
+          if (!approved) await markAutoPay(deps, req);
+        }
+      },
       admit,
     );
+
+  let outcome: Sent | AskDecision;
+  try {
+    outcome = await payInTurn();
+    if ('kind' in outcome) {
+      // Fine when it was requested, but payments ahead of it changed the answer: ask before signing anything.
+      await askUser(outcome);
+      approved = true;
+      outcome = await payInTurn();
+    }
   } finally {
     deps.walletReader.invalidate();
   }
-  if (decision.kind === 'auto') {
-    const rule = await deps.store.siteRules.get(req.origin);
-    await deps.store.siteRules.put(withAutoPay(rule, req.origin, deps.now()));
-  }
+  if ('kind' in outcome) throw new PennyError('USER_REJECTED', 'This payment needs your approval');
 
-  const { response, receipt } = outcome;
+  const { response, receipt, refused } = outcome;
   if (receipt.failureReason === 'PRICE_CHANGED' && !priceChanged) {
     // Ask once more at the new price; a second change in a row is refused.
     return payFor(deps, response, finalUrl, init, opts, true);
   }
-  if (receipt.status === 'failed') {
+  if (refused) {
     throw new PennyError(
       receipt.failureReason ?? 'SETTLEMENT_FAILED',
-      'The payment did not go through',
-      {
-        requestId: req.id,
-      },
+      "The site says the payment didn't go through. Penny is checking that on the chain, so look at your payments before you try again",
+      { requestId: req.id },
     );
   }
   return response;
+}
+
+type AskDecision = Extract<Decision, { kind: 'ask' }>;
+interface Sent {
+  response: Response;
+  receipt: Receipt;
+  /** The site answered that it wasn't paid. Only its word: the receipt stays `unknown` until the chain says. */
+  refused: boolean;
+}
+
+const denied = (req: PaymentRequest, reason: DenyReason): PennyError =>
+  new PennyError(DENY_CODES[reason], `Payment refused: ${reason}`, { requestId: req.id });
+
+async function markAutoPay(deps: PipelineDeps, req: PaymentRequest): Promise<void> {
+  const rule = await deps.store.siteRules.get(req.origin);
+  await deps.store.siteRules.put(withAutoPay(rule, req.origin, deps.now()));
+}
+
+/**
+ * This payment's turn: runs the same `decide()` on the site's spending and last automatic payment as they are
+ * NOW, and records the payment in the same step, so requests made at the same moment can't each pass on the same
+ * old numbers (E1). `exclusive` extends that to other tabs. Returns the saved receipt, or the question to ask.
+ */
+async function claimSiteLimits(
+  deps: PipelineDeps,
+  before: DecisionContext,
+  req: PaymentRequest,
+  device: DeviceKey,
+  surface: Surface,
+  approved: boolean,
+): Promise<Receipt | AskDecision> {
+  const claim = async (): Promise<Receipt | AskDecision> => {
+    const [site, receipts] = await Promise.all([
+      deps.store.siteRules.get(req.origin),
+      deps.store.receipts.list({ origin: req.origin }),
+    ]);
+    const now = deps.now();
+    const siteSpentToday = siteSpentInLastDay(receipts, req.origin, now);
+    // `reserved` is 0: `admit` has just checked balance and cap, and the reservation is now our own.
+    const decision = decide(req, { ...before, now, site, siteSpentToday, reserved: 0n });
+    // The user's yes to this payment is newer than a mute, but it doesn't raise any limit.
+    if (decision.kind === 'deny' && !(approved && decision.reason === 'site_muted'))
+      throw denied(req, decision.reason);
+    if (decision.kind === 'ask' && !approved) return decision;
+    if (!approved) await markAutoPay(deps, req);
+    // Persisted before signing, so a worker killed mid-payment can be reconciled on startup.
+    const receipt = createReceipt(req, device.id, surface, now);
+    await deps.store.receipts.put(receipt);
+    return receipt;
+  };
+  return deps.exclusive === undefined ? claim() : deps.exclusive('penny-site-limits', claim);
 }
 
 async function signAndSend(
@@ -198,15 +277,13 @@ async function signAndSend(
   device: DeviceKey,
   finalUrl: string,
   init: RequestInit,
-  surface: Surface,
-): Promise<{ response: Response; receipt: Receipt }> {
+  claimed: Receipt,
+): Promise<Sent> {
   const save = async (r: Receipt): Promise<Receipt> => {
     await deps.store.receipts.put(r);
     return r;
   };
-  // Persist before signing, so a worker killed mid-payment can be reconciled on startup.
-  let receipt = await save(createReceipt(req, device.id, surface, deps.now()));
-  receipt = await save(transition(receipt, 'signing', deps.now()));
+  let receipt = await save(transition(claimed, 'signing', deps.now()));
 
   let signed: SignedPayment;
   try {
@@ -259,12 +336,15 @@ async function signAndSend(
   ) {
     failureReason = 'PRICE_CHANGED';
   }
-  if (status === 'queued' || status === 'signing' || status === 'submitted') status = 'unknown';
+  // The site holds a signed payment it can still use, so its "not paid" is no proof: the receipt stays `unknown`,
+  // counts toward the site's budget, and is settled or failed by what the chain shows (D39).
+  const refused = status === 'failed';
+  if (status !== 'settled' && status !== 'paid_not_delivered') status = 'unknown';
   const patch: { txHash?: string; failureReason?: PennyErrorCode } = {};
   if (result.txHash !== undefined) patch.txHash = result.txHash;
   if (failureReason !== undefined) patch.failureReason = failureReason;
   receipt = await save(transition(receipt, status, deps.now(), patch));
-  return { response, receipt };
+  return { response, receipt, refused };
 }
 
 /** A 402 after paying, asking a different amount: the price changed between the two requests. */
