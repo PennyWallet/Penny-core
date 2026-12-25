@@ -1,6 +1,6 @@
 # penny-core
 
-The shared code behind [Penny](https://github.com/PennyWallet/Penny), a wallet that pays HTTP **402 Payment Required** requests (x402 and MPP) in USDC on **Stellar testnet**. The web app, the extension and the `stellar-pay` command line are thin screens over this repo.
+The shared code behind [Penny](https://github.com/PennyWallet/Penny), a wallet that pays HTTP 402 Payment Required requests (x402 and MPP) in USDC on Stellar testnet. The web app, the extension and the `stellar-pay` command line are thin screens over this repo.
 
 | Package                 | What it holds                                                                                                                                                    |
 | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -11,19 +11,19 @@ The shared code behind [Penny](https://github.com/PennyWallet/Penny), a wallet t
 
 `createPenny().fetch(url)` is the only way in:
 
-1. **Read** the 402 and check the network, and the asset by its contract ID.
-2. **Decide**: pay, ask or refuse. `decide()` is a pure function.
-3. **Reserve** the amount and save a receipt, one payment at a time per device.
-4. **Sign once**, with the device's own key.
-5. **Send**, and resend the same signed payment if needed. It never signs a second time for one request.
-6. **Record** the result. With no clear answer, it looks the payment up on-chain.
+1. Read the 402, and check the network and the asset (by its contract ID).
+2. Decide whether to pay, ask or refuse. `decide()` is a pure function.
+3. Reserve the amount and save a receipt, one payment at a time per device.
+4. Sign once, with the device's own key.
+5. Send the signed payment, and resend the same one if needed. It never signs a second time for one request.
+6. Record the result. With no clear answer, it looks the payment up on-chain.
 
 ## Which limits are on-chain
 
-| Limit                                                                                      | Where                                                 |
-| ------------------------------------------------------------------------------------------ | ----------------------------------------------------- |
-| Daily limit per device                                                                     | **On-chain**, by OpenZeppelin's spending-limit policy |
-| Auto-pay up to 0.10 USDC, 1 USDC per site per day, trusted sites, asking again within 10 s | In this code, not on-chain                            |
+| Limit                                                                                      | Where                                             |
+| ------------------------------------------------------------------------------------------ | ------------------------------------------------- |
+| Daily limit per device                                                                     | On-chain, by OpenZeppelin's spending-limit policy |
+| Auto-pay up to 0.10 USDC, 1 USDC per site per day, trusted sites, asking again within 10 s | In this code, not on-chain                        |
 
 ## Where things are (`core/src`)
 
@@ -53,7 +53,7 @@ Tests: `pnpm --filter @penny/core test` and `pnpm --filter @penny/ui test`. They
 
 Before you open a pull request, run `pnpm typecheck && pnpm lint && pnpm test` in the hub. Commit messages here must name a [roadmap](https://github.com/PennyWallet/Penny/blob/main/ROADMAP.md) task ID, such as `R3.08`. The rules for people and AI agents are in the hub: [CONTRIBUTING](https://github.com/PennyWallet/Penny/blob/main/CONTRIBUTING.md), [AGENTS](https://github.com/PennyWallet/Penny/blob/main/AGENTS.md) and [Constraints](https://github.com/PennyWallet/Penny/blob/main/Constraints.md).
 
-**Testnet only, and unaudited.** Never commit secrets.
+Penny is testnet only and unaudited. Never commit secrets.
 
 ## Licence
 
