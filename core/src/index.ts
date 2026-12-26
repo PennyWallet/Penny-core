@@ -70,8 +70,10 @@ export { IN_FLIGHT_STATUSES, type ChainOutcome } from './receipts/receipts.js';
 
 // Pairing: the PWA side reads the approve link; devices use penny.pairing
 export {
+  DAILY_LIMIT_LEDGERS,
   pairingCode,
   parseApproveFragment,
+  type OnChainLimit,
   type OnChainRule,
   type PairingCallback,
   type PairingCheck,

@@ -19,7 +19,7 @@ import { z } from 'zod';
 import type { PennyConfig } from '../config/schema.js';
 import { TESTNET_PASSPHRASE } from '../config/networks.js';
 import { PennyError } from '../errors.js';
-import type { OnChainRule, RuleReader } from '../pairing/pairing.js';
+import type { OnChainLimit, OnChainRule, RuleReader } from '../pairing/pairing.js';
 import type { ChainIo } from '../penny.js';
 import { rpcLedgerClock } from '../signing/expiry.js';
 import type { SpendingLimitData } from './cap-usage.js';
@@ -48,7 +48,7 @@ export function parseSpendingLimitData(native: unknown): SpendingLimitData {
 export interface RpcChainOptions {
   /** The wallet the policy reads are for (it can change after onboarding). */
   walletContractId(): Promise<string | undefined>;
-  /** Replaces the built-in `get_context_rule` read, for tests. */
+  /** Replaces the built-in rule and limit reads, for tests. */
   rules?: RuleReader;
   server?: rpc.Server;
 }
@@ -121,6 +121,13 @@ export function rpcChainIo(config: PennyConfig, opts: RpcChainOptions): ChainIo 
   async function spendingLimit(contextRuleId: number): Promise<SpendingLimitRead> {
     const wallet = await opts.walletContractId();
     if (wallet === undefined) throw new PennyError('INVALID_REQUEST', 'No wallet set up yet');
+    return spendingLimitOf(wallet, contextRuleId);
+  }
+
+  async function spendingLimitOf(
+    wallet: string,
+    contextRuleId: number,
+  ): Promise<SpendingLimitRead> {
     const answer = await read(
       new Contract(config.spendingLimitPolicy).call(
         'get_spending_limit_data',
@@ -135,6 +142,12 @@ export function rpcChainIo(config: PennyConfig, opts: RpcChainOptions): ChainIo 
     if (!Number.isInteger(answer.ledger) || answer.ledger <= 0)
       throw new PennyError('NETWORK_ERROR', 'Could not read the current ledger');
     return { ...parseSpendingLimitData(answer.value), ledger: answer.ledger };
+  }
+
+  /** For a wallet that isn't saved yet: pairing checks the limit first. */
+  async function getLimit(contractId: string, ruleId: number): Promise<OnChainLimit> {
+    const data = await spendingLimitOf(contractId, ruleId);
+    return { amount: data.spending_limit, periodLedgers: data.period_ledgers };
   }
 
   async function getRule(contractId: string, ruleId: number): Promise<NamedRule | undefined> {
@@ -182,7 +195,7 @@ export function rpcChainIo(config: PennyConfig, opts: RpcChainOptions): ChainIo 
       usdc: { code: 'USDC', issuer: config.usdcIssuer, contract: config.usdcSac },
       networkPassphrase: TESTNET_PASSPHRASE,
     }),
-    rules: opts.rules ?? { getRule },
+    rules: opts.rules ?? { getRule, getLimit },
     listRules,
     clock: rpcLedgerClock(server),
     async lookup(receipt) {

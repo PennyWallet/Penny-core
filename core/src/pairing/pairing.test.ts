@@ -1,13 +1,15 @@
 /**
  * Pairing: code, approve URL fragment, and on-chain verification against a fake rule reader.
  *
- * Roadmap: R3.16
+ * Roadmap: R3.16, R9.61
  */
 import { Keypair, StrKey } from '@stellar/stellar-sdk';
+import { LEDGERS_PER_DAY } from 'smart-account-kit';
 import { describe, expect, it } from 'vitest';
 import { TESTNET_USDC } from '../config/networks.js';
 import {
   approveUrl,
+  DAILY_LIMIT_LEDGERS,
   pairingCode,
   parseApproveFragment,
   verifyPairing,
@@ -152,6 +154,44 @@ describe('verifyPairing', () => {
     ];
     for (const rule of bad)
       expect((await verifyPairing(cb, expected, reader(rule))).ok).toBe(false);
+  });
+
+  describe('with the daily limit the device asked for', () => {
+    const asked = { ...expected, dailyLimit: 50_000_000n };
+    const check = (amount: bigint, periodLedgers = DAILY_LIMIT_LEDGERS) =>
+      verifyPairing(cb, asked, {
+        ...reader(goodRule()),
+        getLimit: (contractId, ruleId) => {
+          expect([contractId, ruleId]).toEqual([WALLET, 3]);
+          return Promise.resolve({ amount, periodLedgers });
+        },
+      });
+
+    it('uses the same day as the limits the wallet makes', () => {
+      expect(DAILY_LIMIT_LEDGERS).toBe(LEDGERS_PER_DAY);
+    });
+
+    it('accepts exactly that amount a day, and nothing one unit away', async () => {
+      expect(await check(50_000_000n)).toEqual({ ok: true });
+      for (const other of [50_000_001n, 49_999_999n, 0n])
+        expect(await check(other)).toEqual({
+          ok: false,
+          reason: 'the daily limit on-chain is not the one this device asked for',
+        });
+    });
+
+    it('rejects the right amount over another period', async () => {
+      for (const ledgers of [1, DAILY_LIMIT_LEDGERS - 1, DAILY_LIMIT_LEDGERS + 1])
+        expect(await check(50_000_000n, ledgers)).toMatchObject({ ok: false });
+    });
+
+    it('is an error, never a pass, when the limit cannot be read', async () => {
+      const down = { ...reader(goodRule()), getLimit: () => Promise.reject(new Error('down')) };
+      for (const rules of [down, reader(goodRule())])
+        await expect(verifyPairing(cb, asked, rules)).rejects.toMatchObject({
+          code: 'NETWORK_ERROR',
+        });
+    });
   });
 
   it('rejects a malformed callback without reading the chain', async () => {
