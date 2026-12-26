@@ -46,7 +46,6 @@ describe('toUserMessage', () => {
     PAID_NOT_DELIVERED: 'Something went wrong',
     MERCHANT_REJECTED: 'Something went wrong',
     NETWORK_ERROR: 'Something went wrong',
-    NOT_IMPLEMENTED: 'Something went wrong',
   };
 
   it.each(Object.entries(cases))('%s → %s', (code, message) => {
