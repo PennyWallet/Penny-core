@@ -25,9 +25,7 @@ export type PennyErrorCode =
   | 'SETTLEMENT_FAILED'
   | 'PAID_NOT_DELIVERED'
   | 'MERCHANT_REJECTED'
-  | 'NETWORK_ERROR'
-  /** Scaffold only. Must not exist anywhere by gate G3 (ROADMAP R9.02). */
-  | 'NOT_IMPLEMENTED';
+  | 'NETWORK_ERROR';
 
 export class PennyError extends Error {
   readonly code: PennyErrorCode;
@@ -75,9 +73,4 @@ export function toUserMessage(code: PennyErrorCode): UserMessage {
     default:
       return 'Something went wrong';
   }
-}
-
-/** Scaffold helper: marks unimplemented code with its roadmap task. Remove before G3. */
-export function notImplemented(roadmapTask: string): never {
-  throw new PennyError('NOT_IMPLEMENTED', `Not implemented yet (ROADMAP ${roadmapTask})`);
 }
