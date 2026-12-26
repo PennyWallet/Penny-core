@@ -1,13 +1,15 @@
 /**
  * Pairing (ARCHITECTURE.md §6.7, FLOW.md §3.2): a 6-char code from the device key, the PWA approve URL
  * (data in the fragment only, so it never reaches a server log), and on-chain verification of the
- * callback. The callback is never trusted alone: the rule must exist with exactly this key and our policy.
+ * callback. The callback is never trusted alone: the rule must exist with exactly this key, our policy and
+ * the daily limit the device asked for.
  *
- * Roadmap: R3.16 · Req: L2 · Design: ARCHITECTURE.md §6.7, FLOW.md §3.2
+ * Roadmap: R3.16, R9.61 · Req: L2 · Design: ARCHITECTURE.md §6.7, FLOW.md §3.2
  */
 import { StrKey } from '@stellar/stellar-sdk';
 import { z } from 'zod';
 import { PennyError } from '../errors.js';
+import type { Amount } from '../types.js';
 
 export interface PairingRequest {
   /** Device public key, G-address. */
@@ -107,13 +109,28 @@ export interface OnChainRule {
 export interface RuleReader {
   /** The rule on that smart account, or undefined if it does not exist. */
   getRule(contractId: string, ruleId: number): Promise<OnChainRule | undefined>;
+  /** What the spending-limit policy allows that rule. Needed when `verifyPairing` is given a daily limit. */
+  getLimit?(contractId: string, ruleId: number): Promise<OnChainLimit>;
 }
+
+export interface OnChainLimit {
+  amount: Amount;
+  periodLedgers: number;
+}
+
+/** The period of every daily limit Penny makes: the kit's `LEDGERS_PER_DAY`, without loading the kit here. */
+export const DAILY_LIMIT_LEDGERS = 17_280;
 
 export interface PairingExpectations {
   publicKey: string;
   ed25519Verifier: string;
   usdcContract: string;
   spendingLimitPolicy: string;
+  /**
+   * The limit this device asked for. A paired device always gives it, because another program approved the
+   * rule. Left out only where the limit was just signed in the same place.
+   */
+  dailyLimit?: Amount | undefined;
 }
 
 export type PairingCheck = { ok: true } | { ok: false; reason: string };
@@ -128,7 +145,8 @@ const sameBytes = (a: unknown, b: Uint8Array): boolean =>
 
 /**
  * Never trust the callback alone: rule `ruleId` on `contractId` must exist, apply to USDC transfers only,
- * have exactly one signer (our Ed25519 verifier with THIS device key) and carry the spending-limit policy.
+ * have exactly one signer (our Ed25519 verifier with THIS device key) and carry the spending-limit policy,
+ * set to the expected amount a day when one is given.
  */
 export async function verifyPairing(
   callback: unknown,
@@ -164,6 +182,20 @@ export async function verifyPairing(
   }
   if (!rule.policies.includes(expected.spendingLimitPolicy)) {
     return { ok: false, reason: 'rule has no spending-limit policy' };
+  }
+  if (expected.dailyLimit !== undefined) {
+    let limit: OnChainLimit | undefined;
+    try {
+      limit = await rules.getLimit?.(cb.data.contractId, cb.data.ruleId);
+    } catch (e) {
+      throw new PennyError('NETWORK_ERROR', 'Could not read the daily limit on-chain', {
+        cause: e,
+      });
+    }
+    if (limit === undefined)
+      throw new PennyError('NETWORK_ERROR', 'Could not read the daily limit on-chain');
+    if (limit.amount !== expected.dailyLimit || limit.periodLedgers !== DAILY_LIMIT_LEDGERS)
+      return { ok: false, reason: 'the daily limit on-chain is not the one this device asked for' };
   }
   return { ok: true };
 }

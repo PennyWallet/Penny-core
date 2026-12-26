@@ -89,6 +89,15 @@ describe('rpcChainIo', () => {
     expect(server.simulateTransaction).toHaveBeenCalledTimes(1);
   });
 
+  it('reads the limit of a wallet that is not saved yet, as pairing needs', async () => {
+    const server = fakeServer();
+    const io = rpcChainIo(config, { walletContractId: () => Promise.resolve(undefined), server });
+    expect(await io.rules.getLimit?.(WALLET, 3)).toEqual({
+      amount: 50_000_000n,
+      periodLedgers: 17280,
+    });
+  });
+
   it('needs no separate ledger call, and refuses an answer without a ledger number', async () => {
     const getLatestLedger = vi.fn();
     const read = (over: Record<string, unknown>) =>

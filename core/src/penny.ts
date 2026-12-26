@@ -28,7 +28,7 @@ import { createPaymentQueue } from './queue/payment-queue.js';
 import { recheckUnknown, reconcileOnStartup, type ChainOutcome } from './receipts/receipts.js';
 import type { LedgerClock } from './signing/expiry.js';
 import { createDeviceSigner, type DeviceSigner } from './signing/signer.js';
-import type { Asset, DeviceKey, Receipt, Surface } from './types.js';
+import type { Amount, Asset, DeviceKey, Receipt, Surface } from './types.js';
 import { activeDevice } from './wallet/devices.js';
 import { describeAccess, type WalletAccess } from './wallet/recovery.js';
 import { revokedOrSame } from './wallet/revocation.js';
@@ -57,8 +57,8 @@ export interface Penny {
   pairing: {
     code(publicKey: string): Promise<string>;
     approveUrl(req: PairingRequest): string;
-    /** Checks the PWA's callback on-chain against this device's key. */
-    verify(callback: unknown, publicKey: string): Promise<PairingCheck>;
+    /** Checks the PWA's callback on-chain against this device's key and the daily limit it asked for. */
+    verify(callback: unknown, publicKey: string, dailyLimit?: Amount): Promise<PairingCheck>;
   };
   /** Every key that can act on the wallet, read from the chain (R8.03). */
   access(): Promise<WalletAccess[]>;
@@ -173,7 +173,7 @@ export function createPenny(platform: Platform, config: PennyConfig, chain: Chai
     pairing: {
       code: pairingCode,
       approveUrl: (req) => approveUrl(config.pwaOrigin, req),
-      verify: (callback, publicKey) =>
+      verify: (callback, publicKey, dailyLimit) =>
         verifyPairing(
           callback,
           {
@@ -181,6 +181,7 @@ export function createPenny(platform: Platform, config: PennyConfig, chain: Chai
             ed25519Verifier: config.ed25519Verifier,
             usdcContract: config.usdcSac,
             spendingLimitPolicy: config.spendingLimitPolicy,
+            dailyLimit,
           },
           chain.rules,
         ),
