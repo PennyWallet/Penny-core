@@ -95,6 +95,81 @@ describe('wallet reader', () => {
     expect(await r.capUsage(DEVICE)).toMatchObject({ spent: 3n, estimated: true });
   });
 
+  describe('with approved sellers (D48)', () => {
+    const [A, B] = ['GSELLERA', 'GSELLERB'];
+    const terminal = {
+      ...DEVICE,
+      capPerPeriod: 10_000_000n,
+      sellers: [
+        { address: A, name: 'a.test' },
+        { address: B, name: 'b.test' },
+      ],
+    };
+    const budgets = { [A]: 4_000_000n, [B]: 0n } as Record<string, bigint>;
+    const withSellers = () => {
+      const asked: [number, string][] = [];
+      const { chain, calls } = fakeChain({
+        sellerUsage: (rule, seller) => (
+          asked.push([rule, seller]),
+          Promise.resolve({ limit: 5_000_000n, spent: budgets[seller] ?? -1n })
+        ),
+      });
+      return { chain, calls, asked };
+    };
+
+    it("reads one seller's budget, and never the limit the rule doesn't have", async () => {
+      const { chain, calls, asked } = withSellers();
+      const { r } = reader(chain);
+      expect(await r.capUsage(terminal, A)).toMatchObject({
+        spent: 4_000_000n,
+        remaining: 1_000_000n,
+        estimated: false,
+      });
+      expect((await r.capUsage(terminal, B)).remaining).toBe(5_000_000n);
+      expect(asked).toEqual([
+        [DEVICE.contextRuleId, A],
+        [DEVICE.contextRuleId, B],
+      ]);
+      expect(calls.limit).toBe(0);
+    });
+
+    it('adds them all up without a seller, or for one that is not on the list', async () => {
+      const { chain, asked } = withSellers();
+      const { r } = reader(chain);
+      for (const payTo of [undefined, 'GSTRANGER'])
+        expect(await r.capUsage(terminal, payTo)).toMatchObject({
+          spent: 4_000_000n,
+          remaining: 6_000_000n,
+        });
+      // The same figures, so the same cached read.
+      expect(asked).toHaveLength(2);
+    });
+
+    it("estimates from that seller's receipts and share when the chain can't be read", async () => {
+      const { chain } = fakeChain({ sellerUsage: () => Promise.reject(new Error('rpc down')) });
+      const receipts = [
+        { status: 'settled', amount: 3n, createdAt: 999_000, deviceId: DEVICE.id, payTo: A },
+        { status: 'settled', amount: 5n, createdAt: 999_000, deviceId: DEVICE.id, payTo: B },
+      ] as unknown as Receipt[];
+      const { r } = reader(chain, receipts);
+      expect(await r.capUsage(terminal, A)).toMatchObject({
+        spent: 3n,
+        remaining: 5_000_000n - 3n,
+        estimated: true,
+      });
+      expect(await r.capUsage(terminal)).toMatchObject({
+        spent: 8n,
+        remaining: 10_000_000n - 8n,
+        estimated: true,
+      });
+    });
+
+    it('is an estimate too when no seller policy is configured', async () => {
+      const { r } = reader(fakeChain().chain);
+      expect(await r.capUsage(terminal, A)).toMatchObject({ estimated: true });
+    });
+  });
+
   it('reports a balance failure as NETWORK_ERROR and does not cache it', async () => {
     let fail = true;
     const { chain } = fakeChain({

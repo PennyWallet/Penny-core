@@ -23,7 +23,7 @@ import type { OnChainLimit, OnChainRule, RuleReader } from '../pairing/pairing.j
 import type { OnChainSellers } from '../pairing/sellers.js';
 import type { ChainIo } from '../penny.js';
 import { rpcLedgerClock } from '../signing/expiry.js';
-import type { SpendingLimitData } from './cap-usage.js';
+import type { SellerUsageData, SpendingLimitData } from './cap-usage.js';
 import { findPayment } from './find-payment.js';
 import { rpcChainReader, type SpendingLimitRead } from './wallet-service.js';
 
@@ -61,6 +61,15 @@ export function parseSellers(native: unknown): OnChainSellers {
     periodLedgers: r.data.period_ledgers,
     budgets: new Map(Object.entries(r.data.sellers)),
   };
+}
+
+const sellerUsageSchema = z.object({ limit: z.bigint(), spent: z.bigint() });
+
+/** Our seller policy's `get_usage` result; anything else is a chain error, never "nothing spent". */
+export function parseSellerUsage(native: unknown): SellerUsageData {
+  const r = sellerUsageSchema.safeParse(native);
+  if (!r.success) throw new PennyError('NETWORK_ERROR', 'Unexpected seller budget from the chain');
+  return r.data;
 }
 
 export interface RpcChainOptions {
@@ -136,10 +145,30 @@ export function rpcChainIo(config: PennyConfig, opts: RpcChainOptions): ChainIo 
     return { value: scValToNative(sim.result.retval), ledger: sim.latestLedger };
   }
 
-  async function spendingLimit(contextRuleId: number): Promise<SpendingLimitRead> {
+  async function savedWallet(): Promise<string> {
     const wallet = await opts.walletContractId();
     if (wallet === undefined) throw new PennyError('INVALID_REQUEST', 'No wallet set up yet');
-    return spendingLimitOf(wallet, contextRuleId);
+    return wallet;
+  }
+
+  const spendingLimit = async (contextRuleId: number): Promise<SpendingLimitRead> =>
+    spendingLimitOf(await savedWallet(), contextRuleId);
+
+  async function sellerUsage(contextRuleId: number, seller: string): Promise<SellerUsageData> {
+    if (config.siteBudgetPolicy === undefined)
+      throw new PennyError('INVALID_REQUEST', 'Approved sellers are not set up here');
+    const answer = await read(
+      new Contract(config.siteBudgetPolicy).call(
+        'get_usage',
+        new Address(await savedWallet()).toScVal(),
+        xdr.ScVal.scvU32(contextRuleId),
+        new Address(seller).toScVal(),
+      ),
+      "the seller's budget",
+    );
+    if (typeof answer === 'string')
+      throw new PennyError('NETWORK_ERROR', "Could not read the seller's budget");
+    return parseSellerUsage(answer.value);
   }
 
   async function spendingLimitOf(
@@ -224,11 +253,14 @@ export function rpcChainIo(config: PennyConfig, opts: RpcChainOptions): ChainIo 
   }
 
   return {
-    reader: rpcChainReader({
-      io: { rpc: server, spendingLimit },
-      usdc: { code: 'USDC', issuer: config.usdcIssuer, contract: config.usdcSac },
-      networkPassphrase: TESTNET_PASSPHRASE,
-    }),
+    reader: {
+      ...rpcChainReader({
+        io: { rpc: server, spendingLimit },
+        usdc: { code: 'USDC', issuer: config.usdcIssuer, contract: config.usdcSac },
+        networkPassphrase: TESTNET_PASSPHRASE,
+      }),
+      sellerUsage,
+    },
     rules: opts.rules ?? { getRule, getLimit, getSellers },
     listRules,
     clock: rpcLedgerClock(server),

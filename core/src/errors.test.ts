@@ -36,6 +36,8 @@ describe('toUserMessage', () => {
     WRONG_NETWORK: "This site can't be paid with Penny",
     INVALID_REQUEST: "This site can't be paid with Penny",
     SELF_PAYMENT: "This site can't be paid with Penny",
+    WALLET_NOT_ACCEPTED: "This site can't be paid with Penny",
+    FEE_TOO_HIGH: "This site can't be paid with Penny",
     EXPIRED: 'Payment expired, try again',
     PRICE_CHANGED: 'Payment expired, try again',
     NOT_402: 'Something went wrong',

@@ -41,7 +41,7 @@ export {
   type WalletReader,
 } from './wallet/wallet-service.js';
 export { activeDevice, walletDevices } from './wallet/devices.js';
-export type { SpendingLimitData } from './wallet/cap-usage.js';
+export type { SellerUsageData, SpendingLimitData } from './wallet/cap-usage.js';
 export {
   parseContextRule,
   parseSpendingLimitData,
@@ -80,7 +80,13 @@ export {
   type PairingRequest,
   type RuleReader,
 } from './pairing/pairing.js';
-export { MAX_SELLERS, sellersSchema, type ApprovedSeller } from './pairing/sellers.js';
+export {
+  MAX_SELLERS,
+  sellersSchema,
+  sellerShare,
+  type ApprovedSeller,
+  type OnChainSellers,
+} from './pairing/sellers.js';
 
 // Protocol adapter contract (x402 and MPP charge implement it)
 export type { ProtocolAdapter } from './protocols/types.js';

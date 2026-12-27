@@ -162,8 +162,25 @@ describe('x402 adapter (recorded fixtures)', () => {
     });
   });
 
-  it('parseReceipt marks a recorded second 402 as merchant-rejected', () => {
+  it("parseReceipt names the official facilitator's refusal of our limit, as recorded", () => {
     expect(adapter.parseReceipt(fixtureResponse('x402-v2-paid-402.json'), {} as never)).toEqual({
+      status: 'failed',
+      failureReason: 'WALLET_NOT_ACCEPTED',
+    });
+  });
+
+  it("parseReceipt knows only that facilitator's codes: any other second 402 is merchant-rejected", () => {
+    const reason = (error: unknown) =>
+      adapter.parseReceipt(
+        variant((r) => {
+          r['error'] = error;
+        }),
+        {} as never,
+      ).failureReason;
+    expect(reason('invalid_exact_stellar_payload_fee_exceeds_maximum')).toBe('FEE_TOO_HIGH');
+    for (const other of [undefined, '', 'Payment required', '__proto__', 'constructor', 7])
+      expect(reason(other)).toBe('MERCHANT_REJECTED');
+    expect(adapter.parseReceipt(new Response('', { status: 402 }), {} as never)).toEqual({
       status: 'failed',
       failureReason: 'MERCHANT_REJECTED',
     });

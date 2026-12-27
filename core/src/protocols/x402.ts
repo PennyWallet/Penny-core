@@ -3,12 +3,12 @@
  * and read the settlement header. Encoding and decoding are the library's (`@x402/core`); this file only
  * selects and normalizes (Constraints.md §3.2).
  *
- * Roadmap: R3.05 · Req: PAY1 · Design: ARCHITECTURE.md §6.2 · Header names: docs/spike-notes.md V4
+ * Roadmap: R3.05, R9.77 · Req: PAY1 · Design: ARCHITECTURE.md §6.2 · Header names: docs/spike-notes.md V4
  */
 import { x402Client, x402HTTPClient } from '@x402/core/client';
 import { z } from 'zod';
 import { TESTNET, TESTNET_USDC } from '../config/networks.js';
-import { PennyError } from '../errors.js';
+import { PennyError, type PennyErrorCode } from '../errors.js';
 import { parseAmount } from '../money/amount.js';
 import type { Asset, EpochMs, Network, PaymentRequest, Receipt, SignedPayment } from '../types.js';
 import type { ProtocolAdapter } from './types.js';
@@ -41,6 +41,12 @@ const settleSchema = z.object({
   errorReason: z.string().optional(),
 });
 
+/** The official Stellar facilitator's own codes for a wallet it won't settle for. Any other text is ignored. */
+const REFUSALS: ReadonlyMap<unknown, PennyErrorCode> = new Map<unknown, PennyErrorCode>([
+  ['invalid_exact_stellar_payload_event_not_transfer', 'WALLET_NOT_ACCEPTED'],
+  ['invalid_exact_stellar_payload_fee_exceeds_maximum', 'FEE_TOO_HIGH'],
+]);
+
 export type X402Option = z.infer<typeof optionSchema>;
 /** What the signer needs later: the decoded 402 and the option that was selected. */
 export interface X402Raw {
@@ -60,6 +66,15 @@ export function createX402Adapter(opts: X402AdapterOptions): ProtocolAdapter {
   const assets = opts.supportedAssets ?? [TESTNET_USDC];
   // A client with no schemes registered: used only for the library's 402 and settle decoding.
   const http = new x402HTTPClient(new x402Client());
+
+  /** Why the shop's facilitator said no, in the 402 that answers a payment. */
+  const refusal = (res: Response): PennyErrorCode | undefined => {
+    try {
+      return REFUSALS.get(http.getPaymentRequiredResponse((name) => res.headers.get(name)).error);
+    } catch {
+      return undefined;
+    }
+  };
 
   return {
     id: 'x402',
@@ -144,13 +159,17 @@ export function createX402Adapter(opts: X402AdapterOptions): ProtocolAdapter {
         } catch {
           return { status: 'unknown' };
         }
-        if (!settle.success) return { status: 'failed', failureReason: 'SETTLEMENT_FAILED' };
+        if (!settle.success) {
+          const failureReason = REFUSALS.get(settle.errorReason) ?? 'SETTLEMENT_FAILED';
+          return { status: 'failed', failureReason };
+        }
         const out: Partial<Receipt> = { status: res.ok ? 'settled' : 'paid_not_delivered' };
         if (settle.transaction !== undefined) out.txHash = settle.transaction;
         return out;
       }
       // A second 402 means the merchant refused the payment; nothing was settled.
-      if (res.status === 402) return { status: 'failed', failureReason: 'MERCHANT_REJECTED' };
+      if (res.status === 402)
+        return { status: 'failed', failureReason: refusal(res) ?? 'MERCHANT_REJECTED' };
       // No settlement proof either way: reconcile later rather than guess (FLOW.md §4.2).
       return { status: 'unknown' };
     },

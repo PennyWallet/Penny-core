@@ -5,6 +5,7 @@
  *
  * Roadmap: R3.15 · Req: L3 · Design: ARCHITECTURE.md §6.3, B9; docs/spike-notes.md V2
  */
+import { sellerShare } from '../pairing/sellers.js';
 import type { Amount, CapUsage, DeviceKey, EpochMs, Receipt, ReceiptStatus } from '../types.js';
 
 /** Mirrors the policy's `SpendingLimitData` (smart-account-kit `contract-types.d.ts`). */
@@ -53,6 +54,32 @@ export function capUsageFromPolicy(input: {
   return usage;
 }
 
+/** What our seller policy says about one seller on a rule: its budget, and what counts against it now. */
+export interface SellerUsageData {
+  limit: bigint;
+  spent: bigint;
+}
+
+/** Usage of a device with approved sellers, over the sellers given: one of them, or all (D48). */
+export function capUsageFromSellers(input: {
+  device: DeviceKey;
+  sellers: readonly SellerUsageData[];
+  now: EpochMs;
+}): CapUsage {
+  const { device, sellers } = input;
+  const spent = sellers.reduce((sum, s) => sum + s.spent, 0n);
+  const left = sellers.reduce((sum, s) => sum + max0(s.limit - s.spent), 0n);
+  // Terminals paired before D48 have a budget per seller as big as the whole daily limit.
+  const most = max0(device.capPerPeriod - spent);
+  return {
+    deviceId: device.id,
+    spent,
+    remaining: left < most ? left : most,
+    estimated: false,
+    fetchedAt: input.now,
+  };
+}
+
 /** Receipts that may have moved money: settled ones, and any that were signed and might have landed. */
 const MAY_HAVE_SPENT: ReadonlySet<ReceiptStatus> = new Set([
   'settled',
@@ -63,21 +90,28 @@ const MAY_HAVE_SPENT: ReadonlySet<ReceiptStatus> = new Set([
 
 /**
  * Fallback when the chain can't be read: this surface's own receipts in the last period. Only this
- * surface's payments are known, so the UI must label the result "estimated".
+ * surface's payments are known, so the UI must label the result "estimated". `seller`: one of the device's
+ * approved sellers, for what is left of that seller's share.
  */
 export function estimateCapUsage(
   device: DeviceKey,
   receipts: readonly Receipt[],
   now: EpochMs,
+  seller?: string,
 ): CapUsage {
   const since = now - device.periodSeconds * 1000;
   const spent = receipts
     .filter((r) => r.deviceId === device.id && r.createdAt > since && MAY_HAVE_SPENT.has(r.status))
+    .filter((r) => seller === undefined || r.payTo === seller)
     .reduce((sum, r) => sum + r.amount, 0n);
+  const limit =
+    seller === undefined || device.sellers === undefined
+      ? device.capPerPeriod
+      : sellerShare(device.capPerPeriod, device.sellers.length);
   return {
     deviceId: device.id,
     spent,
-    remaining: max0(device.capPerPeriod - spent),
+    remaining: max0(limit - spent),
     estimated: true,
     fetchedAt: now,
   };

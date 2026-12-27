@@ -6,7 +6,12 @@
 import { describe, expect, it } from 'vitest';
 import { DEVICE } from '../../test/devices.js';
 import type { Receipt, ReceiptStatus } from '../types.js';
-import { capUsageFromPolicy, estimateCapUsage, type SpendingLimitData } from './cap-usage.js';
+import {
+  capUsageFromPolicy,
+  capUsageFromSellers,
+  estimateCapUsage,
+  type SpendingLimitData,
+} from './cap-usage.js';
 
 const NOW = 1_800_000_000_000;
 
@@ -15,6 +20,37 @@ const data = (history: Array<[bigint, number]>, limit = 50_000_000n): SpendingLi
   period_ledgers: 17_280,
   spending_history: history.map(([amount, ledger_sequence]) => ({ amount, ledger_sequence })),
   cached_total_spent: history.reduce((s, [a]) => s + a, 0n),
+});
+
+describe('capUsageFromSellers', () => {
+  const device = { ...DEVICE, capPerPeriod: 9_900_000n };
+  const usage = (...sellers: Array<[limit: bigint, spent: bigint]>) =>
+    capUsageFromSellers({
+      device,
+      sellers: sellers.map(([limit, spent]) => ({ limit, spent })),
+      now: NOW,
+    });
+
+  it("adds up what is left of each seller's own budget", () => {
+    expect(usage([3_300_000n, 500_000n])).toMatchObject({
+      spent: 500_000n,
+      remaining: 2_800_000n,
+      estimated: false,
+    });
+    expect(usage([3_300_000n, 3_300_000n], [3_300_000n, 0n], [3_300_000n, 1n])).toMatchObject({
+      spent: 3_300_001n,
+      remaining: 6_599_999n,
+    });
+  });
+
+  it("never counts one seller's overspending against another, or reports negative room", () => {
+    expect(usage([1n, 5n], [10n, 0n]).remaining).toBe(10n);
+    expect(usage([0n, 0n]).remaining).toBe(0n);
+  });
+
+  it('never shows more than the device may take in all (terminals paired before D48)', () => {
+    expect(usage([9_900_000n, 900_000n], [9_900_000n, 0n]).remaining).toBe(9_000_000n);
+  });
 });
 
 describe('capUsageFromPolicy', () => {
