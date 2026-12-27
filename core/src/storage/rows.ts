@@ -71,6 +71,7 @@ const storedDevice = z.object({
   capPerPeriod: amountStr,
   periodSeconds: z.number(),
   siteBudgetPerDay: amountStr,
+  sellers: z.array(z.object({ address: z.string(), name: z.string() })).optional(),
   revoked: z.boolean(),
   createdAt: z.number(),
 });

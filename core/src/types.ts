@@ -160,6 +160,8 @@ export interface DeviceKey {
   periodSeconds: number;
   /** Default 1 USDC; on-chain if the P1 site-budget policy is installed. */
   siteBudgetPerDay: Amount;
+  /** The only sellers this device may pay, enforced on-chain (D47). Absent means any seller. */
+  sellers?: { address: string; name: string }[];
   revoked: boolean;
   createdAt: EpochMs;
 }

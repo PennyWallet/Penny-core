@@ -17,18 +17,21 @@ import {
   type PairingRequest,
   type RuleReader,
 } from './pairing/pairing.js';
+import type { ApprovedSeller } from './pairing/sellers.js';
 import { pennyFetch, type PennyFetchOptions } from './pipeline/fetch.js';
 import type { Platform } from './platform.js';
 import { createMppPaymentBuilder } from './protocols/mpp-payment.js';
 import { createMppAdapter } from './protocols/mpp.js';
 import type { WalletPayer } from './protocols/wallet-signer.js';
+import { detectProtocol } from './protocols/registry.js';
+import { validateRequest } from './protocols/validate.js';
 import { createX402Adapter } from './protocols/x402.js';
 import { createX402PaymentBuilder } from './protocols/x402-payment.js';
 import { createPaymentQueue } from './queue/payment-queue.js';
 import { recheckUnknown, reconcileOnStartup, type ChainOutcome } from './receipts/receipts.js';
 import type { LedgerClock } from './signing/expiry.js';
 import { createDeviceSigner, type DeviceSigner } from './signing/signer.js';
-import type { Amount, Asset, DeviceKey, Receipt, Surface } from './types.js';
+import type { Amount, Asset, DeviceKey, Receipt, Surface, WalletRecord } from './types.js';
 import { activeDevice } from './wallet/devices.js';
 import { describeAccess, type WalletAccess } from './wallet/recovery.js';
 import { revokedOrSame } from './wallet/revocation.js';
@@ -54,11 +57,21 @@ export interface Penny {
   /** The whole payment pipeline. GET only for the extension's page-load flow. */
   fetch(url: string, init: RequestInit | undefined, opts: PennyFetchOptions): Promise<Response>;
   wallet: WalletReader;
+  /** Who a page asks to be paid, read from its price. Nothing is signed or paid. */
+  sellerAt(url: string): Promise<ApprovedSeller>;
   pairing: {
     code(publicKey: string): Promise<string>;
     approveUrl(req: PairingRequest): string;
-    /** Checks the PWA's callback on-chain against this device's key and the daily limit it asked for. */
-    verify(callback: unknown, publicKey: string, dailyLimit?: Amount): Promise<PairingCheck>;
+    /**
+     * Checks the PWA's callback on-chain against this device's key, and the daily limit and sellers it asked
+     * for. Each approved seller's budget is that same daily limit.
+     */
+    verify(
+      callback: unknown,
+      publicKey: string,
+      dailyLimit?: Amount,
+      sellers?: readonly ApprovedSeller[],
+    ): Promise<PairingCheck>;
   };
   /** Every key that can act on the wallet, read from the chain (R8.03). */
   access(): Promise<WalletAccess[]>;
@@ -71,6 +84,14 @@ export interface Penny {
     clearHistory(): Promise<void>;
   };
 }
+
+/** Reading who a page belongs to happens before there is a wallet. */
+const NO_WALLET: WalletRecord = {
+  contractId: '',
+  network: 'stellar:testnet',
+  label: '',
+  createdAt: 0,
+};
 
 export function createPenny(platform: Platform, config: PennyConfig, chain: ChainIo): Penny {
   const usdc: Asset = {
@@ -170,11 +191,26 @@ export function createPenny(platform: Platform, config: PennyConfig, chain: Chai
       }
     },
 
+    async sellerAt(url) {
+      const res = await platform.fetch(url, { redirect: 'follow' });
+      if (res.status !== 402)
+        throw new PennyError('INVALID_REQUEST', `${url} doesn't ask for a payment`);
+      const at = res.url === '' ? url : res.url;
+      const req = await detectProtocol(res, adapters).parse(res, at);
+      // The same checks as for a payment: a real address, priced in USDC on testnet.
+      const { payTo } = validateRequest(req, NO_WALLET, { supportedAssets });
+      return { address: payTo, name: new URL(at).host };
+    },
     pairing: {
       code: pairingCode,
       approveUrl: (req) => approveUrl(config.pwaOrigin, req),
-      verify: (callback, publicKey, dailyLimit) =>
-        verifyPairing(
+      async verify(callback, publicKey, dailyLimit, sellers) {
+        if (
+          sellers !== undefined &&
+          (dailyLimit === undefined || config.siteBudgetPolicy === undefined)
+        )
+          throw new PennyError('INVALID_REQUEST', 'Approved sellers are not set up here');
+        return verifyPairing(
           callback,
           {
             publicKey,
@@ -182,9 +218,15 @@ export function createPenny(platform: Platform, config: PennyConfig, chain: Chai
             usdcContract: config.usdcSac,
             spendingLimitPolicy: config.spendingLimitPolicy,
             dailyLimit,
+            ...(sellers === undefined ||
+            dailyLimit === undefined ||
+            config.siteBudgetPolicy === undefined
+              ? {}
+              : { approved: { policy: config.siteBudgetPolicy, sellers, budget: dailyLimit } }),
           },
           chain.rules,
-        ),
+        );
+      },
     },
 
     async access() {

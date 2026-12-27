@@ -1,15 +1,23 @@
 /**
  * Pairing (ARCHITECTURE.md §6.7, FLOW.md §3.2): a 6-char code from the device key, the PWA approve URL
  * (data in the fragment only, so it never reaches a server log), and on-chain verification of the
- * callback. The callback is never trusted alone: the rule must exist with exactly this key, our policy and
- * the daily limit the device asked for.
+ * callback. The callback is never trusted alone: the rule must exist with exactly this key, our policies, and
+ * the daily limit and approved sellers the device asked for.
  *
- * Roadmap: R3.16, R9.61 · Req: L2 · Design: ARCHITECTURE.md §6.7, FLOW.md §3.2
+ * Roadmap: R3.16, R9.61, R8.01 · Req: L2, L8 · Design: ARCHITECTURE.md §6.7, FLOW.md §3.2
  */
 import { StrKey } from '@stellar/stellar-sdk';
 import { z } from 'zod';
 import { PennyError } from '../errors.js';
 import type { Amount } from '../types.js';
+import {
+  encodeSellers,
+  onlyTheseSellers,
+  sellersParam,
+  sellersSchema,
+  type ApprovedSeller,
+  type OnChainSellers,
+} from './sellers.js';
 
 export interface PairingRequest {
   /** Device public key, G-address. */
@@ -20,6 +28,8 @@ export interface PairingRequest {
   capUsdc: string;
   /** Where the PWA sends the result: an extension ID or a loopback URL. Absent for CLI `--print`. */
   callback?: string;
+  /** Terminals only: the only sellers this device may pay, enforced on-chain. Absent means any seller. */
+  sellers?: ApprovedSeller[];
 }
 
 export interface PairingCallback {
@@ -66,6 +76,14 @@ const requestSchema = z.object({
   cap: z.string().regex(/^[1-9][0-9]*$/, 'cap must be positive base units'),
   cb: z.string().min(1).max(256).optional(),
 });
+const terminalsOnly = (r: { surface: string; sellers?: unknown }) =>
+  r.sellers === undefined || r.surface === 'cli';
+const outgoing = requestSchema
+  .extend({ sellers: sellersSchema.transform(encodeSellers).optional() })
+  .refine(terminalsOnly, 'only a terminal can ask for approved sellers');
+const incoming = requestSchema
+  .extend({ sellers: sellersParam.optional() })
+  .refine(terminalsOnly, 'only a terminal can ask for approved sellers');
 
 /** PWA `/approve` URL. Everything goes in the fragment, which browsers never send to the server. */
 export function approveUrl(pwaOrigin: string, req: PairingRequest): string {
@@ -73,12 +91,13 @@ export function approveUrl(pwaOrigin: string, req: PairingRequest): string {
   if (origin.protocol !== 'https:' && origin.protocol !== 'http:') {
     throw new PennyError('INVALID_REQUEST', 'PWA origin must be http(s)');
   }
-  const fields = requestSchema.parse({
+  const fields = outgoing.parse({
     pk: req.publicKey,
     label: req.label,
     surface: req.surface,
     cap: req.capUsdc,
     cb: req.callback,
+    sellers: req.sellers,
   });
   const params = new URLSearchParams();
   for (const [k, v] of Object.entries(fields)) if (v !== undefined) params.set(k, v);
@@ -88,11 +107,12 @@ export function approveUrl(pwaOrigin: string, req: PairingRequest): string {
 /** PWA side: reads the request from `location.hash`. Outside data, so validated. */
 export function parseApproveFragment(hash: string): PairingRequest {
   const params = Object.fromEntries(new URLSearchParams(hash.replace(/^#/, '')));
-  const parsed = requestSchema.safeParse(params);
+  const parsed = incoming.safeParse(params);
   if (!parsed.success) throw new PennyError('INVALID_REQUEST', 'Invalid pairing link');
-  const { pk, label, surface, cap, cb } = parsed.data;
+  const { pk, label, surface, cap, cb, sellers } = parsed.data;
   const req: PairingRequest = { publicKey: pk, label, surface, capUsdc: cap };
   if (cb !== undefined) req.callback = cb;
+  if (sellers !== undefined) req.sellers = sellers;
   return req;
 }
 
@@ -111,6 +131,8 @@ export interface RuleReader {
   getRule(contractId: string, ruleId: number): Promise<OnChainRule | undefined>;
   /** What the spending-limit policy allows that rule. Needed when `verifyPairing` is given a daily limit. */
   getLimit?(contractId: string, ruleId: number): Promise<OnChainLimit>;
+  /** The seller list on that rule. Needed when `verifyPairing` is given approved sellers. */
+  getSellers?(contractId: string, ruleId: number): Promise<OnChainSellers>;
 }
 
 export interface OnChainLimit {
@@ -131,6 +153,8 @@ export interface PairingExpectations {
    * rule. Left out only where the limit was just signed in the same place.
    */
   dailyLimit?: Amount | undefined;
+  /** The only sellers this device asked to pay, each up to `budget` a day. Absent when it may pay anyone. */
+  approved?: { policy: string; sellers: readonly ApprovedSeller[]; budget: Amount } | undefined;
 }
 
 export type PairingCheck = { ok: true } | { ok: false; reason: string };
@@ -146,7 +170,8 @@ const sameBytes = (a: unknown, b: Uint8Array): boolean =>
 /**
  * Never trust the callback alone: rule `ruleId` on `contractId` must exist, apply to USDC transfers only,
  * have exactly one signer (our Ed25519 verifier with THIS device key) and carry the spending-limit policy,
- * set to the expected amount a day when one is given.
+ * set to the expected amount a day when one is given. A device that asked for approved sellers also needs our
+ * seller policy, holding exactly that list.
  */
 export async function verifyPairing(
   callback: unknown,
@@ -196,6 +221,26 @@ export async function verifyPairing(
       throw new PennyError('NETWORK_ERROR', 'Could not read the daily limit on-chain');
     if (limit.amount !== expected.dailyLimit || limit.periodLedgers !== DAILY_LIMIT_LEDGERS)
       return { ok: false, reason: 'the daily limit on-chain is not the one this device asked for' };
+  }
+  if (expected.approved !== undefined) {
+    const { policy, sellers, budget } = expected.approved;
+    if (!rule.policies.includes(policy))
+      return {
+        ok: false,
+        reason: 'the wallet did not limit this device to the sellers it asked for',
+      };
+    let found: OnChainSellers | undefined;
+    try {
+      found = await rules.getSellers?.(cb.data.contractId, cb.data.ruleId);
+    } catch (e) {
+      throw new PennyError('NETWORK_ERROR', 'Could not read the approved sellers on-chain', {
+        cause: e,
+      });
+    }
+    if (found === undefined)
+      throw new PennyError('NETWORK_ERROR', 'Could not read the approved sellers on-chain');
+    if (!onlyTheseSellers(found, sellers, budget, DAILY_LIMIT_LEDGERS))
+      return { ok: false, reason: 'the sellers on-chain are not the ones this device asked for' };
   }
   return { ok: true };
 }
