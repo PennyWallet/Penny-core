@@ -16,6 +16,7 @@ import {
   type OnChainRule,
   type PairingRequest,
 } from './pairing.js';
+import type { OnChainSellers } from './sellers.js';
 
 const device = Keypair.random();
 const attacker = Keypair.random();
@@ -188,6 +189,73 @@ describe('verifyPairing', () => {
     it('is an error, never a pass, when the limit cannot be read', async () => {
       const down = { ...reader(goodRule()), getLimit: () => Promise.reject(new Error('down')) };
       for (const rules of [down, reader(goodRule())])
+        await expect(verifyPairing(cb, asked, rules)).rejects.toMatchObject({
+          code: 'NETWORK_ERROR',
+        });
+    });
+  });
+
+  describe('with the approved sellers the device asked for', () => {
+    const SELLERS = StrKey.encodeContract(new Uint8Array(32).fill(6) as never);
+    const [a, b, c] = [Keypair.random(), Keypair.random(), Keypair.random()].map((k) =>
+      k.publicKey(),
+    ) as [string, string, string];
+    const sellers = [
+      { address: a, name: 'a.test' },
+      { address: b, name: 'b.test' },
+    ];
+    const asked = { ...expected, approved: { policy: SELLERS, sellers, budget: 10n } };
+    const good = {
+      defaultLimit: 0n,
+      periodLedgers: DAILY_LIMIT_LEDGERS,
+      budgets: new Map([
+        [b, 10n],
+        [a, 10n],
+      ]),
+    };
+    const check = (over: Partial<OnChainSellers> = {}, policies = [POLICY, SELLERS]) =>
+      verifyPairing(cb, asked, {
+        ...reader(goodRule({ policies })),
+        getSellers: () => Promise.resolve({ ...good, ...over }),
+      });
+
+    it('accepts exactly that list', async () => {
+      expect(await check()).toEqual({ ok: true });
+    });
+
+    it('refuses a rule without the seller policy, as an older web app would make', async () => {
+      expect(await check({}, [POLICY])).toMatchObject({ ok: false });
+    });
+
+    it('refuses a seller more, a seller less, another budget or period, and room for anyone', async () => {
+      const lists: Partial<OnChainSellers>[] = [
+        { budgets: new Map([...good.budgets, [c, 10n]]) },
+        { budgets: new Map([[a, 10n]]) },
+        {
+          budgets: new Map([
+            [a, 10n],
+            [c, 10n],
+          ]),
+        },
+        {
+          budgets: new Map([
+            [a, 10n],
+            [b, 11n],
+          ]),
+        },
+        { periodLedgers: 1 },
+        { defaultLimit: 1n },
+      ];
+      for (const over of lists)
+        expect(await check(over)).toEqual({
+          ok: false,
+          reason: 'the sellers on-chain are not the ones this device asked for',
+        });
+    });
+
+    it('is an error, never a pass, when the list cannot be read', async () => {
+      const rule = reader(goodRule({ policies: [POLICY, SELLERS] }));
+      for (const rules of [rule, { ...rule, getSellers: () => Promise.reject(new Error('down')) }])
         await expect(verifyPairing(cb, asked, rules)).rejects.toMatchObject({
           code: 'NETWORK_ERROR',
         });

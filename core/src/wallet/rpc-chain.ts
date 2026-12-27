@@ -20,6 +20,7 @@ import type { PennyConfig } from '../config/schema.js';
 import { TESTNET_PASSPHRASE } from '../config/networks.js';
 import { PennyError } from '../errors.js';
 import type { OnChainLimit, OnChainRule, RuleReader } from '../pairing/pairing.js';
+import type { OnChainSellers } from '../pairing/sellers.js';
 import type { ChainIo } from '../penny.js';
 import { rpcLedgerClock } from '../signing/expiry.js';
 import type { SpendingLimitData } from './cap-usage.js';
@@ -43,6 +44,23 @@ export function parseSpendingLimitData(native: unknown): SpendingLimitData {
   const parsed = spendingLimitSchema.safeParse(native);
   if (!parsed.success) throw new PennyError('NETWORK_ERROR', 'Unexpected spending-limit data');
   return parsed.data;
+}
+
+const sellersSchema = z.object({
+  default_limit: z.bigint(),
+  period_ledgers: z.number().int().nonnegative(),
+  sellers: z.record(z.string(), z.bigint()),
+});
+
+/** Our seller policy's `get_config` result; anything else is a chain error, never an empty list. */
+export function parseSellers(native: unknown): OnChainSellers {
+  const r = sellersSchema.safeParse(native);
+  if (!r.success) throw new PennyError('NETWORK_ERROR', 'Unexpected seller list from the chain');
+  return {
+    defaultLimit: r.data.default_limit,
+    periodLedgers: r.data.period_ledgers,
+    budgets: new Map(Object.entries(r.data.sellers)),
+  };
 }
 
 export interface RpcChainOptions {
@@ -150,6 +168,22 @@ export function rpcChainIo(config: PennyConfig, opts: RpcChainOptions): ChainIo 
     return { amount: data.spending_limit, periodLedgers: data.period_ledgers };
   }
 
+  async function getSellers(contractId: string, ruleId: number): Promise<OnChainSellers> {
+    if (config.siteBudgetPolicy === undefined)
+      throw new PennyError('INVALID_REQUEST', 'Approved sellers are not set up here');
+    const answer = await read(
+      new Contract(config.siteBudgetPolicy).call(
+        'get_config',
+        new Address(contractId).toScVal(),
+        xdr.ScVal.scvU32(ruleId),
+      ),
+      'the approved sellers',
+    );
+    if (typeof answer === 'string')
+      throw new PennyError('NETWORK_ERROR', 'Could not read the approved sellers');
+    return parseSellers(answer.value);
+  }
+
   async function getRule(contractId: string, ruleId: number): Promise<NamedRule | undefined> {
     const answer = await read(
       new Contract(contractId).call('get_context_rule', xdr.ScVal.scvU32(ruleId)),
@@ -195,7 +229,7 @@ export function rpcChainIo(config: PennyConfig, opts: RpcChainOptions): ChainIo 
       usdc: { code: 'USDC', issuer: config.usdcIssuer, contract: config.usdcSac },
       networkPassphrase: TESTNET_PASSPHRASE,
     }),
-    rules: opts.rules ?? { getRule, getLimit },
+    rules: opts.rules ?? { getRule, getLimit, getSellers },
     listRules,
     clock: rpcLedgerClock(server),
     async lookup(receipt) {

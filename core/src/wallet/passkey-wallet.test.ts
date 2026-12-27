@@ -1,4 +1,4 @@
-import { Keypair, StrKey } from '@stellar/stellar-sdk';
+import { Keypair, scValToNative, StrKey, type xdr } from '@stellar/stellar-sdk';
 import {
   SmartAccountErrorCode,
   WalletProvenanceError,
@@ -622,6 +622,53 @@ describe('approvePairing', () => {
     await w.approvePairing(r);
     await rejects(w.approvePairing(r), 'INVALID_REQUEST');
     await rejects(createPasskeyWallet(harness().deps).approvePairing(req()), 'INVALID_REQUEST');
+  });
+
+  describe('with approved sellers', () => {
+    const POLICY = StrKey.encodeContract(new Uint8Array(32).fill(6) as never);
+    const sellers = [{ address: Keypair.random().publicKey(), name: 'shop.test' }];
+    const terminal = (over: Partial<PairingRequest> = {}) =>
+      req({ surface: 'cli', capUsdc: '10000000', sellers, ...over });
+    const withPolicy = () => {
+      const h = harness({}, { wallet: WALLET });
+      h.deps.config = { ...CONFIG, siteBudgetPolicy: POLICY };
+      return h;
+    };
+
+    it('puts our policy on the rule next to the daily limit, and saves the list', async () => {
+      const h = withPolicy();
+      const { device } = await createPasskeyWallet(h.deps).approvePairing(terminal());
+      const policies = vi.mocked(h.kit.rules.add).mock.calls[0]?.[3];
+      expect([...(policies?.keys() ?? [])]).toEqual([CONFIG.spendingLimitPolicy, POLICY]);
+      expect(scValToNative(policies?.get(POLICY) as xdr.ScVal)).toEqual({
+        default_limit: 0n,
+        period_ledgers: 17280,
+        sellers: { [sellers[0]?.address ?? '']: 10_000_000n },
+      });
+      expect(device.sellers).toEqual(sellers);
+    });
+
+    it('leaves the rule as before without a list', async () => {
+      const h = withPolicy();
+      const { sellers: _s, ...plain } = terminal();
+      const { device } = await createPasskeyWallet(h.deps).approvePairing(plain);
+      expect(vi.mocked(h.kit.rules.add).mock.calls[0]?.[3].size).toBe(1);
+      expect(device).not.toHaveProperty('sellers');
+    });
+
+    it('never adds the device without the list it asked for', async () => {
+      const none = harness({}, { wallet: WALLET }); // no policy contract configured
+      const cases: [ReturnType<typeof harness>, PairingRequest][] = [
+        [none, terminal()],
+        [withPolicy(), terminal({ sellers: [] })],
+        [withPolicy(), terminal({ sellers: [...sellers, ...sellers] })],
+        [withPolicy(), terminal({ surface: 'extension' })],
+      ];
+      for (const [h, r] of cases) {
+        await rejects(createPasskeyWallet(h.deps).approvePairing(r), 'INVALID_REQUEST');
+        expect(h.kit.rules.add).not.toHaveBeenCalled();
+      }
+    });
   });
 
   it('a rule that fails the on-chain check is not saved', async () => {

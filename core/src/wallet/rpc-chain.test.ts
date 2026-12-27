@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { parseConfig } from '../config/schema.js';
 import { PennyError } from '../errors.js';
 import type { Receipt } from '../types.js';
-import { parseContextRule, parseSpendingLimitData, rpcChainIo } from './rpc-chain.js';
+import { parseContextRule, parseSellers, parseSpendingLimitData, rpcChainIo } from './rpc-chain.js';
 
 const config = parseConfig({
   NETWORK: 'stellar:testnet',
@@ -72,6 +72,19 @@ describe('parseSpendingLimitData', () => {
     ]) {
       expect(() => parseSpendingLimitData(bad)).toThrow(PennyError);
     }
+  });
+});
+
+describe('parseSellers', () => {
+  it('accepts the policy shape and rejects anything else', () => {
+    const ok = { default_limit: 0n, period_ledgers: 17280, sellers: { GA: 5n } };
+    expect(parseSellers(ok)).toEqual({
+      defaultLimit: 0n,
+      periodLedgers: 17280,
+      budgets: new Map([['GA', 5n]]),
+    });
+    for (const bad of [null, {}, { ...ok, sellers: { GA: 5 } }, { ...ok, sellers: undefined }])
+      expect(() => parseSellers(bad)).toThrow(PennyError);
   });
 });
 

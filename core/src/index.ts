@@ -80,6 +80,7 @@ export {
   type PairingRequest,
   type RuleReader,
 } from './pairing/pairing.js';
+export { MAX_SELLERS, sellersSchema, type ApprovedSeller } from './pairing/sellers.js';
 
 // Protocol adapter contract (x402 and MPP charge implement it)
 export type { ProtocolAdapter } from './protocols/types.js';

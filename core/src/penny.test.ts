@@ -217,3 +217,49 @@ describe('public API (index.ts)', () => {
     }
   });
 });
+
+describe('sellerAt', () => {
+  const page = (accepts: Record<string, unknown>) =>
+    setup(() =>
+      Promise.resolve(
+        new Response('pay', {
+          status: 402,
+          headers: {
+            'PAYMENT-REQUIRED': btoa(
+              JSON.stringify({
+                x402Version: 2,
+                resource: { url: 'https://shop.test/a' },
+                accepts: [
+                  {
+                    scheme: 'exact',
+                    network: 'stellar:testnet',
+                    amount: '500000',
+                    asset: core.TESTNET_USDC.contract,
+                    payTo: Keypair.random().publicKey(),
+                    maxTimeoutSeconds: 60,
+                    extra: { areFeesSponsored: true },
+                    ...accepts,
+                  },
+                ],
+              }),
+            ),
+          },
+        }),
+      ),
+    ).penny.sellerAt('https://shop.test:8443/a');
+
+  it('names who a page asks to be paid, before there is a wallet', async () => {
+    const payTo = Keypair.random().publicKey();
+    expect(await page({ payTo })).toEqual({ address: payTo, name: 'shop.test:8443' });
+  });
+
+  it('refuses a page that is free, or that asks for something else than testnet USDC', async () => {
+    await expect(setup().penny.sellerAt('https://shop.test/')).rejects.toMatchObject({
+      code: 'INVALID_REQUEST',
+    });
+    await expect(page({ payTo: 'nobody' })).rejects.toBeInstanceOf(core.PennyError);
+    await expect(
+      page({ asset: StrKey.encodeContract(new Uint8Array(32).fill(8) as never) }),
+    ).rejects.toBeInstanceOf(core.PennyError);
+  });
+});

@@ -38,6 +38,7 @@ import {
   type PairingCallback,
   type PairingRequest,
 } from '../pairing/pairing.js';
+import { sellerPolicyParams, sellersSchema, type ApprovedSeller } from '../pairing/sellers.js';
 import type { KeyStore, Store } from '../storage/types.js';
 import {
   DEFAULTS,
@@ -176,7 +177,7 @@ export interface PasskeyWalletDeps {
   keyStore: KeyStore;
   config: Pick<
     PennyConfig,
-    'usdcSac' | 'ed25519Verifier' | 'webauthnVerifier' | 'spendingLimitPolicy'
+    'usdcSac' | 'ed25519Verifier' | 'webauthnVerifier' | 'spendingLimitPolicy' | 'siteBudgetPolicy'
   >;
   /** The kit's own credential storage (the same instance the kit uses), for the handoff (D26). */
   kitStorage?: Pick<StorageAdapter, 'get' | 'save' | 'delete'>;
@@ -278,11 +279,39 @@ export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
   /** One passkey signature adds the rule; then the rule is read back and checked like a paired device does. */
   const addRule = async (
     contractId: string,
-    d: { id: string; publicKey: string; surface: Surface; label: string; capPerPeriod: Amount },
+    d: {
+      id: string;
+      publicKey: string;
+      surface: Surface;
+      label: string;
+      capPerPeriod: Amount;
+      sellers?: ApprovedSeller[] | undefined;
+    },
   ): Promise<{ device: DeviceKey; tx: string }> => {
     let add: { result: { id: number } };
     let submitted: TransactionResult;
+    const { siteBudgetPolicy } = deps.config;
+    // Never add the device without the list it asked for: it would be able to pay anyone.
+    if (
+      d.sellers !== undefined &&
+      (siteBudgetPolicy === undefined || !sellersSchema.safeParse(d.sellers).success)
+    )
+      throw new PennyError('INVALID_REQUEST', "This wallet can't limit a device to these sellers");
     try {
+      const policies = new Map<string, unknown>([
+        [
+          deps.config.spendingLimitPolicy,
+          deps.kit.convertPolicyParams(
+            'spending_limit',
+            createSpendingLimitParams(d.capPerPeriod, LEDGERS_PER_DAY),
+          ),
+        ],
+      ]);
+      if (d.sellers !== undefined && siteBudgetPolicy !== undefined)
+        policies.set(
+          siteBudgetPolicy,
+          sellerPolicyParams(d.sellers, d.capPerPeriod, LEDGERS_PER_DAY),
+        );
       add = await deps.kit.rules.add(
         createCallContractContext(deps.config.usdcSac),
         `dev:${d.id}`,
@@ -292,15 +321,7 @@ export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
             StrKey.decodeEd25519PublicKey(d.publicKey),
           ),
         ],
-        new Map([
-          [
-            deps.config.spendingLimitPolicy,
-            deps.kit.convertPolicyParams(
-              'spending_limit',
-              createSpendingLimitParams(d.capPerPeriod, LEDGERS_PER_DAY),
-            ),
-          ],
-        ]),
+        policies,
       );
       submitted = await deps.kit.signAndSubmitAdmin(add as never);
     } catch (err) {
@@ -336,6 +357,7 @@ export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
       capPerPeriod: d.capPerPeriod,
       periodSeconds: PERIOD_SECONDS,
       siteBudgetPerDay: DEFAULTS.siteBudgetPerDay,
+      ...(d.sellers === undefined ? {} : { sellers: d.sellers }),
       revoked: false,
       createdAt: deps.now(),
     };
@@ -522,6 +544,8 @@ export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
           'The requested daily limit is outside what Penny allows',
         );
       }
+      if (req.sellers !== undefined && req.surface !== 'cli')
+        throw new PennyError('INVALID_REQUEST', 'Only a terminal can ask for approved sellers');
       const known = await deps.store.devices.list();
       if (
         known.some(
@@ -538,6 +562,7 @@ export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
         surface: req.surface,
         label: req.label,
         capPerPeriod: cap,
+        sellers: req.sellers,
       });
       return {
         device,
