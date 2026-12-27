@@ -17,7 +17,13 @@ import {
   type Surface,
   type WalletRecord,
 } from '../types.js';
-import { capUsageFromPolicy, estimateCapUsage, type SpendingLimitData } from './cap-usage.js';
+import {
+  capUsageFromPolicy,
+  capUsageFromSellers,
+  estimateCapUsage,
+  type SellerUsageData,
+  type SpendingLimitData,
+} from './cap-usage.js';
 
 /** The policy's state with the ledger it was read at, so the rolling window needs no second call. */
 export type SpendingLimitRead = SpendingLimitData & { ledger: number };
@@ -27,12 +33,18 @@ export interface ChainReader {
   /** USDC balance of an account or contract, in base units, with the ledger it was read at. */
   usdcBalance(account: string): Promise<{ amount: Amount; ledger: number }>;
   spendingLimitData(contextRuleId: number): Promise<SpendingLimitRead>;
+  /** One seller's budget on a rule limited to approved sellers. */
+  sellerUsage?: (contextRuleId: number, seller: string) => Promise<SellerUsageData>;
 }
 
 export interface WalletReader {
   balance(contractId: string): Promise<Amount>;
   listDevices(contractId: string): Promise<DeviceKey[]>;
-  capUsage(device: DeviceKey): Promise<CapUsage>;
+  /**
+   * What the device spent and has left today. With approved sellers each has its own budget, so `payTo` narrows it
+   * to that seller; an address that isn't on the list gets the figures for all of them.
+   */
+  capUsage(device: DeviceKey, payTo?: string): Promise<CapUsage>;
   /** Drops cached reads, e.g. right after a payment settles. */
   invalidate(): void;
 }
@@ -97,9 +109,17 @@ export function createWalletReader(deps: WalletReaderDeps): WalletReader {
       return (await deps.store.devices.list()).filter((d) => d.walletId === contractId);
     },
 
-    capUsage(device) {
-      return cached(`cap:${device.id}`, async () => {
+    capUsage(device, payTo) {
+      const seller = device.sellers?.find((s) => s.address === payTo)?.address;
+      return cached(`cap:${device.id}:${seller ?? ''}`, async () => {
         try {
+          if (device.sellers !== undefined) {
+            const read = deps.chain.sellerUsage;
+            if (read === undefined) throw new Error('no seller policy configured');
+            const asked = seller === undefined ? device.sellers.map((s) => s.address) : [seller];
+            const sellers = await Promise.all(asked.map((a) => read(device.contextRuleId, a)));
+            return capUsageFromSellers({ device, sellers, now: deps.now() });
+          }
           const data = await deps.chain.spendingLimitData(device.contextRuleId);
           const input = { device, data, currentLedger: data.ledger, now: deps.now() };
           return capUsageFromPolicy(
@@ -114,7 +134,7 @@ export function createWalletReader(deps: WalletReaderDeps): WalletReader {
             error: e instanceof Error ? e.message : 'unknown',
           });
           const receipts = await deps.store.receipts.list();
-          return estimateCapUsage(device, receipts, deps.now());
+          return estimateCapUsage(device, receipts, deps.now(), seller);
         }
       });
     },

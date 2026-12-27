@@ -17,7 +17,7 @@ import {
   type PairingRequest,
   type RuleReader,
 } from './pairing/pairing.js';
-import type { ApprovedSeller } from './pairing/sellers.js';
+import { sellerShare, type ApprovedSeller } from './pairing/sellers.js';
 import { pennyFetch, type PennyFetchOptions } from './pipeline/fetch.js';
 import type { Platform } from './platform.js';
 import { createMppPaymentBuilder } from './protocols/mpp-payment.js';
@@ -63,8 +63,8 @@ export interface Penny {
     code(publicKey: string): Promise<string>;
     approveUrl(req: PairingRequest): string;
     /**
-     * Checks the PWA's callback on-chain against this device's key, and the daily limit and sellers it asked
-     * for. Each approved seller's budget is that same daily limit.
+     * Checks the PWA's callback on-chain against this device's key, and the daily limit or the sellers it asked
+     * for. Approved sellers share the daily limit equally (`sellerShare`).
      */
     verify(
       callback: unknown,
@@ -222,7 +222,12 @@ export function createPenny(platform: Platform, config: PennyConfig, chain: Chai
             dailyLimit === undefined ||
             config.siteBudgetPolicy === undefined
               ? {}
-              : { approved: { policy: config.siteBudgetPolicy, sellers, budget: dailyLimit } }),
+              : {
+                  approved: {
+                    policy: config.siteBudgetPolicy,
+                    list: { sellers, budget: sellerShare(dailyLimit, sellers.length) },
+                  },
+                }),
           },
           chain.rules,
         );

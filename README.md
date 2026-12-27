@@ -20,11 +20,11 @@ The shared code behind [Penny](https://github.com/PennyWallet/Penny), a wallet t
 
 ## Which limits are on-chain
 
-| Limit                                                                                      | Where                                                 |
-| ------------------------------------------------------------------------------------------ | ----------------------------------------------------- |
-| Daily limit per device                                                                     | On-chain, by OpenZeppelin's spending-limit policy     |
-| Approved sellers, for a terminal that asked for them when pairing                          | On-chain, by our own policy (`contracts/site-budget`) |
-| Auto-pay up to 0.10 USDC, 1 USDC per site per day, trusted sites, asking again within 10 s | In this code, not on-chain                            |
+| Limit                                                                                                 | Where                                                                                         |
+| ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Daily limit per device                                                                                | On-chain, by OpenZeppelin's spending-limit policy                                             |
+| Approved sellers, for a terminal that asked for them when pairing: they share the daily limit equally | On-chain, by our own policy (`contracts/site-budget`) alone, which standard x402 shops accept |
+| Auto-pay up to 0.10 USDC, 1 USDC per site per day, trusted sites, asking again within 10 s            | In this code, not on-chain                                                                    |
 
 ## Where things are (`core/src`)
 

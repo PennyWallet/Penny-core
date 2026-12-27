@@ -1,10 +1,10 @@
 /**
  * Pairing (ARCHITECTURE.md §6.7, FLOW.md §3.2): a 6-char code from the device key, the PWA approve URL
  * (data in the fragment only, so it never reaches a server log), and on-chain verification of the
- * callback. The callback is never trusted alone: the rule must exist with exactly this key, our policies, and
- * the daily limit and approved sellers the device asked for.
+ * callback. The callback is never trusted alone: the rule must exist with exactly this key, and carry the daily
+ * limit, or the approved sellers, that the device asked for.
  *
- * Roadmap: R3.16, R9.61, R8.01 · Req: L2, L8 · Design: ARCHITECTURE.md §6.7, FLOW.md §3.2
+ * Roadmap: R3.16, R9.61, R8.01, R9.77 · Req: L2, L8 · Design: ARCHITECTURE.md §6.7, FLOW.md §3.2
  */
 import { StrKey } from '@stellar/stellar-sdk';
 import { z } from 'zod';
@@ -153,8 +153,17 @@ export interface PairingExpectations {
    * rule. Left out only where the limit was just signed in the same place.
    */
   dailyLimit?: Amount | undefined;
-  /** The only sellers this device asked to pay, each up to `budget` a day. Absent when it may pay anyone. */
-  approved?: { policy: string; sellers: readonly ApprovedSeller[]; budget: Amount } | undefined;
+  /**
+   * For a device that asked for approved sellers, instead of the daily limit above: the policy that must be the
+   * rule's only one, and the sellers it must hold, each up to `budget` a day. `list` is left out only where it was
+   * just signed in the same place.
+   */
+  approved?:
+    | {
+        policy: string;
+        list?: { sellers: readonly ApprovedSeller[]; budget: Amount };
+      }
+    | undefined;
 }
 
 export type PairingCheck = { ok: true } | { ok: false; reason: string };
@@ -170,8 +179,8 @@ const sameBytes = (a: unknown, b: Uint8Array): boolean =>
 /**
  * Never trust the callback alone: rule `ruleId` on `contractId` must exist, apply to USDC transfers only,
  * have exactly one signer (our Ed25519 verifier with THIS device key) and carry the spending-limit policy,
- * set to the expected amount a day when one is given. A device that asked for approved sellers also needs our
- * seller policy, holding exactly that list.
+ * set to the expected amount a day when one is given. A device that asked for approved sellers needs our seller
+ * policy instead, holding exactly that list.
  */
 export async function verifyPairing(
   callback: unknown,
@@ -205,6 +214,8 @@ export async function verifyPairing(
   ) {
     return { ok: false, reason: 'rule signer is not this device key' };
   }
+  if (expected.approved !== undefined)
+    return verifySellers(cb.data, rule, expected.approved, rules);
   if (!rule.policies.includes(expected.spendingLimitPolicy)) {
     return { ok: false, reason: 'rule has no spending-limit policy' };
   }
@@ -222,25 +233,35 @@ export async function verifyPairing(
     if (limit.amount !== expected.dailyLimit || limit.periodLedgers !== DAILY_LIMIT_LEDGERS)
       return { ok: false, reason: 'the daily limit on-chain is not the one this device asked for' };
   }
-  if (expected.approved !== undefined) {
-    const { policy, sellers, budget } = expected.approved;
-    if (!rule.policies.includes(policy))
-      return {
-        ok: false,
-        reason: 'the wallet did not limit this device to the sellers it asked for',
-      };
-    let found: OnChainSellers | undefined;
-    try {
-      found = await rules.getSellers?.(cb.data.contractId, cb.data.ruleId);
-    } catch (e) {
-      throw new PennyError('NETWORK_ERROR', 'Could not read the approved sellers on-chain', {
-        cause: e,
-      });
-    }
-    if (found === undefined)
-      throw new PennyError('NETWORK_ERROR', 'Could not read the approved sellers on-chain');
-    if (!onlyTheseSellers(found, sellers, budget, DAILY_LIMIT_LEDGERS))
-      return { ok: false, reason: 'the sellers on-chain are not the ones this device asked for' };
+  return { ok: true };
+}
+
+/** The seller policy must be alone on the rule, or standard shops refuse the device's payments (D48). */
+async function verifySellers(
+  at: PairingCallback,
+  rule: OnChainRule,
+  { policy, list }: NonNullable<PairingExpectations['approved']>,
+  rules: RuleReader,
+): Promise<PairingCheck> {
+  if (!rule.policies.includes(policy))
+    return {
+      ok: false,
+      reason: 'the wallet did not limit this device to the sellers it asked for',
+    };
+  if (rule.policies.length !== 1)
+    return { ok: false, reason: 'the wallet added another limit, which most shops refuse' };
+  if (list === undefined) return { ok: true };
+  let found: OnChainSellers | undefined;
+  try {
+    found = await rules.getSellers?.(at.contractId, at.ruleId);
+  } catch (e) {
+    throw new PennyError('NETWORK_ERROR', 'Could not read the approved sellers on-chain', {
+      cause: e,
+    });
   }
+  if (found === undefined)
+    throw new PennyError('NETWORK_ERROR', 'Could not read the approved sellers on-chain');
+  if (!onlyTheseSellers(found, list.sellers, list.budget, DAILY_LIMIT_LEDGERS))
+    return { ok: false, reason: 'the sellers on-chain are not the ones this device asked for' };
   return { ok: true };
 }

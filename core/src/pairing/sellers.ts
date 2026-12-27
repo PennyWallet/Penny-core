@@ -3,7 +3,11 @@
  * (`contracts/site-budget`) on the device's rule. The names are what the asking device says they are; the chain
  * knows addresses only.
  *
- * Roadmap: R8.01 · Req: L8 · Design: Decision.md D46, D47
+ * That contract is the only limit on such a device: each seller gets an equal share of the daily limit, so all of
+ * them together never pass it. It emits no event, and standard x402 shops refuse a payment that emits anything but
+ * the transfer, which OpenZeppelin's spending limit does (D48).
+ *
+ * Roadmap: R8.01, R9.77 · Req: L8 · Design: Decision.md D46, D47, D48
  */
 import { Address, nativeToScVal, StrKey, xdr } from '@stellar/stellar-sdk';
 import { z } from 'zod';
@@ -41,6 +45,15 @@ export const sellersParam = z
     }),
   )
   .pipe(sellersSchema);
+
+/** Shares are whole cents, so the amounts a person approves are the amounts on-chain. */
+const CENT: Amount = 100_000n;
+
+/** What each of `count` approved sellers may take a day. Zero when the limit is too small to share. */
+export function sellerShare(dailyLimit: Amount, count: number): Amount {
+  const share = dailyLimit / BigInt(count);
+  return share - (share % CENT);
+}
 
 /** What the policy holds for a rule, as pairing compares it. */
 export interface OnChainSellers {

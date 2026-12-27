@@ -74,13 +74,13 @@ function harness(over: Partial<OnboardingKit> = {}, opts: { wallet?: WalletRecor
     ),
     connectWallet: vi.fn(() => Promise.resolve({ credentialId: 'cred-1', contractId: CONTRACT })),
     rules: {
-      add: vi.fn((_ctx, _name, signers: unknown[]) => {
+      add: vi.fn((_ctx, _name, signers: unknown[], policies: Map<string, unknown>) => {
         const signer = signers[0] as { tag: string; values: unknown[] };
         lastRule = {
           id: 7,
           context_type: { tag: 'CallContract', values: [CONFIG.usdcSac] },
           signers: [{ tag: signer.tag, values: signer.values }],
-          policies: [CONFIG.spendingLimitPolicy],
+          policies: [...policies.keys()],
         };
         return Promise.resolve({ result: { id: 7 } });
       }),
@@ -635,17 +635,51 @@ describe('approvePairing', () => {
       return h;
     };
 
-    it('puts our policy on the rule next to the daily limit, and saves the list', async () => {
+    it('puts our policy alone on the rule, and saves the list', async () => {
       const h = withPolicy();
       const { device } = await createPasskeyWallet(h.deps).approvePairing(terminal());
       const policies = vi.mocked(h.kit.rules.add).mock.calls[0]?.[3];
-      expect([...(policies?.keys() ?? [])]).toEqual([CONFIG.spendingLimitPolicy, POLICY]);
+      expect([...(policies?.keys() ?? [])]).toEqual([POLICY]);
       expect(scValToNative(policies?.get(POLICY) as xdr.ScVal)).toEqual({
         default_limit: 0n,
         period_ledgers: 17280,
         sellers: { [sellers[0]?.address ?? '']: 10_000_000n },
       });
-      expect(device.sellers).toEqual(sellers);
+      expect(device).toMatchObject({ sellers, capPerPeriod: 10_000_000n });
+    });
+
+    it('shares the daily limit between several, and saves what they can take together', async () => {
+      const h = withPolicy();
+      const three = [1, 2, 3].map((n) => ({
+        address: Keypair.random().publicKey(),
+        name: `s${n}.test`,
+      }));
+      const { device } = await createPasskeyWallet(h.deps).approvePairing(
+        terminal({ sellers: three }),
+      );
+      const params = vi.mocked(h.kit.rules.add).mock.calls[0]?.[3].get(POLICY) as xdr.ScVal;
+      expect(scValToNative(params)).toMatchObject({
+        sellers: Object.fromEntries(three.map((s) => [s.address, 3_300_000n])),
+      });
+      expect(device.capPerPeriod).toBe(9_900_000n);
+    });
+
+    it('does not trust its own submit: a rule that came back with another limit is not saved', async () => {
+      const h = withPolicy();
+      const read = vi.mocked(h.kit.rules.get);
+      const add = vi.mocked(h.kit.rules.add).getMockImplementation();
+      h.kit.rules.add = vi.fn(async (ctx, name, signers, policies) => {
+        const added = await add?.(ctx, name, signers, policies);
+        const { result } = await h.kit.rules.get(7);
+        read.mockResolvedValue({
+          result: { ...result, policies: [CONFIG.spendingLimitPolicy, POLICY] },
+        } as never);
+        return added as never;
+      });
+      await expect(createPasskeyWallet(h.deps).approvePairing(terminal())).rejects.toThrow(
+        /added another limit/,
+      );
+      expect(h.devices).toHaveLength(0);
     });
 
     it('leaves the rule as before without a list', async () => {
@@ -663,6 +697,7 @@ describe('approvePairing', () => {
         [withPolicy(), terminal({ sellers: [] })],
         [withPolicy(), terminal({ sellers: [...sellers, ...sellers] })],
         [withPolicy(), terminal({ surface: 'extension' })],
+        [withPolicy(), terminal({ capUsdc: '99999' })], // less than a cent
       ];
       for (const [h, r] of cases) {
         await rejects(createPasskeyWallet(h.deps).approvePairing(r), 'INVALID_REQUEST');

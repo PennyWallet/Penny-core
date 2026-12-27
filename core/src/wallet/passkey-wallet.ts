@@ -38,7 +38,12 @@ import {
   type PairingCallback,
   type PairingRequest,
 } from '../pairing/pairing.js';
-import { sellerPolicyParams, sellersSchema, type ApprovedSeller } from '../pairing/sellers.js';
+import {
+  sellerPolicyParams,
+  sellersSchema,
+  sellerShare,
+  type ApprovedSeller,
+} from '../pairing/sellers.js';
 import type { KeyStore, Store } from '../storage/types.js';
 import {
   DEFAULTS,
@@ -276,6 +281,23 @@ export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
       );
     }
   };
+  /** The policy for approved sellers. Refuses rather than leave the list out: the device could then pay anyone. */
+  const sellerRule = (sellers: ApprovedSeller[], dailyLimit: Amount) => {
+    const { siteBudgetPolicy: policy } = deps.config;
+    if (policy === undefined || !sellersSchema.safeParse(sellers).success)
+      throw new PennyError('INVALID_REQUEST', "This wallet can't limit a device to these sellers");
+    const each = sellerShare(dailyLimit, sellers.length);
+    if (each === 0n)
+      throw new PennyError(
+        'INVALID_REQUEST',
+        'This daily limit is too small for that many sellers',
+      );
+    return {
+      policy,
+      params: sellerPolicyParams(sellers, each, LEDGERS_PER_DAY),
+      total: each * BigInt(sellers.length),
+    };
+  };
   /** One passkey signature adds the rule; then the rule is read back and checked like a paired device does. */
   const addRule = async (
     contractId: string,
@@ -290,28 +312,20 @@ export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
   ): Promise<{ device: DeviceKey; tx: string }> => {
     let add: { result: { id: number } };
     let submitted: TransactionResult;
-    const { siteBudgetPolicy } = deps.config;
-    // Never add the device without the list it asked for: it would be able to pay anyone.
-    if (
-      d.sellers !== undefined &&
-      (siteBudgetPolicy === undefined || !sellersSchema.safeParse(d.sellers).success)
-    )
-      throw new PennyError('INVALID_REQUEST', "This wallet can't limit a device to these sellers");
+    // One policy either way: the daily limit, or the approved sellers, who share that limit (D48).
+    const approved = d.sellers === undefined ? undefined : sellerRule(d.sellers, d.capPerPeriod);
     try {
       const policies = new Map<string, unknown>([
-        [
-          deps.config.spendingLimitPolicy,
-          deps.kit.convertPolicyParams(
-            'spending_limit',
-            createSpendingLimitParams(d.capPerPeriod, LEDGERS_PER_DAY),
-          ),
-        ],
+        approved === undefined
+          ? [
+              deps.config.spendingLimitPolicy,
+              deps.kit.convertPolicyParams(
+                'spending_limit',
+                createSpendingLimitParams(d.capPerPeriod, LEDGERS_PER_DAY),
+              ),
+            ]
+          : [approved.policy, approved.params],
       ]);
-      if (d.sellers !== undefined && siteBudgetPolicy !== undefined)
-        policies.set(
-          siteBudgetPolicy,
-          sellerPolicyParams(d.sellers, d.capPerPeriod, LEDGERS_PER_DAY),
-        );
       add = await deps.kit.rules.add(
         createCallContractContext(deps.config.usdcSac),
         `dev:${d.id}`,
@@ -342,6 +356,7 @@ export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
         ed25519Verifier: deps.config.ed25519Verifier,
         usdcContract: deps.config.usdcSac,
         spendingLimitPolicy: deps.config.spendingLimitPolicy,
+        ...(approved === undefined ? {} : { approved: { policy: approved.policy } }),
       },
       { getRule: async (_contract, ruleId) => (await deps.kit.rules.get(ruleId)).result },
     );
@@ -354,7 +369,7 @@ export function createPasskeyWallet(deps: PasskeyWalletDeps): PasskeyWallet {
       publicKey: d.publicKey,
       surface: d.surface,
       label: d.label,
-      capPerPeriod: d.capPerPeriod,
+      capPerPeriod: approved?.total ?? d.capPerPeriod,
       periodSeconds: PERIOD_SECONDS,
       siteBudgetPerDay: DEFAULTS.siteBudgetPerDay,
       ...(d.sellers === undefined ? {} : { sellers: d.sellers }),

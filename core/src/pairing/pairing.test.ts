@@ -204,7 +204,7 @@ describe('verifyPairing', () => {
       { address: a, name: 'a.test' },
       { address: b, name: 'b.test' },
     ];
-    const asked = { ...expected, approved: { policy: SELLERS, sellers, budget: 10n } };
+    const asked = { ...expected, approved: { policy: SELLERS, list: { sellers, budget: 10n } } };
     const good = {
       defaultLimit: 0n,
       periodLedgers: DAILY_LIMIT_LEDGERS,
@@ -213,7 +213,7 @@ describe('verifyPairing', () => {
         [a, 10n],
       ]),
     };
-    const check = (over: Partial<OnChainSellers> = {}, policies = [POLICY, SELLERS]) =>
+    const check = (over: Partial<OnChainSellers> = {}, policies = [SELLERS]) =>
       verifyPairing(cb, asked, {
         ...reader(goodRule({ policies })),
         getSellers: () => Promise.resolve({ ...good, ...over }),
@@ -223,8 +223,46 @@ describe('verifyPairing', () => {
       expect(await check()).toEqual({ ok: true });
     });
 
-    it('refuses a rule without the seller policy, as an older web app would make', async () => {
+    it('refuses a rule without the seller policy, as the oldest web app would make', async () => {
       expect(await check({}, [POLICY])).toMatchObject({ ok: false });
+    });
+
+    it('refuses a second limit next to it: standard shops would refuse every payment (D48)', async () => {
+      for (const policies of [
+        [POLICY, SELLERS],
+        [SELLERS, POLICY],
+        [SELLERS, SELLERS],
+      ])
+        expect(await check({}, policies)).toEqual({
+          ok: false,
+          reason: 'the wallet added another limit, which most shops refuse',
+        });
+    });
+
+    it('checks only which policy it is where the list was just signed in the same place', async () => {
+      const own = { ...expected, approved: { policy: SELLERS } };
+      expect(await verifyPairing(cb, own, reader(goodRule({ policies: [SELLERS] })))).toEqual({
+        ok: true,
+      });
+      expect(await verifyPairing(cb, own, reader(goodRule({ policies: [POLICY] })))).toMatchObject({
+        ok: false,
+      });
+    });
+
+    it('still needs this exact key, on USDC only', async () => {
+      const rules = { getSellers: () => Promise.resolve(good) };
+      const other = goodRule({
+        policies: [SELLERS],
+        context_type: { tag: 'CallContract', values: [POLICY] },
+      });
+      expect(await verifyPairing(cb, asked, { ...reader(other), ...rules })).toMatchObject({
+        ok: false,
+      });
+      const signers = [{ tag: 'External', values: [VERIFIER, new Uint8Array(32).fill(9)] }];
+      const stolen = goodRule({ policies: [SELLERS], signers });
+      expect(await verifyPairing(cb, asked, { ...reader(stolen), ...rules })).toMatchObject({
+        ok: false,
+      });
     });
 
     it('refuses a seller more, a seller less, another budget or period, and room for anyone', async () => {
@@ -254,7 +292,7 @@ describe('verifyPairing', () => {
     });
 
     it('is an error, never a pass, when the list cannot be read', async () => {
-      const rule = reader(goodRule({ policies: [POLICY, SELLERS] }));
+      const rule = reader(goodRule({ policies: [SELLERS] }));
       for (const rules of [rule, { ...rule, getSellers: () => Promise.reject(new Error('down')) }])
         await expect(verifyPairing(cb, asked, rules)).rejects.toMatchObject({
           code: 'NETWORK_ERROR',

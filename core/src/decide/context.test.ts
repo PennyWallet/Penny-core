@@ -45,14 +45,17 @@ describe('buildDecisionContext', () => {
   const deps = (receipts: Receipt[] = []) => ({
     wallet: {
       balance: (id: string) => (expect(id).toBe('CWALLET'), Promise.resolve(20_000_000n)),
-      capUsage: () =>
+      // What is left is asked for the seller being paid (D48).
+      capUsage: (_: unknown, payTo?: string) => (
+        expect(payTo).toBe(req.payTo),
         Promise.resolve({
           deviceId: DEVICE.id,
           spent: 1n,
           remaining: 49_999_999n,
           estimated: false,
           fetchedAt: NOW,
-        }),
+        })
+      ),
     },
     queue: { reserved: (id: string) => (id === DEVICE.id ? 300_000n : 0n) },
     store: {

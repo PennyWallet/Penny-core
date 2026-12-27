@@ -155,12 +155,12 @@ export interface DeviceKey {
   publicKey: string;
   surface: Surface;
   label: string;
-  /** Mirror of the on-chain spending-limit policy. */
+  /** Mirror of the on-chain limit: with approved sellers, what all of them together may take (D48). */
   capPerPeriod: Amount;
   periodSeconds: number;
   /** Default 1 USDC; on-chain if the P1 site-budget policy is installed. */
   siteBudgetPerDay: Amount;
-  /** The only sellers this device may pay, enforced on-chain (D47). Absent means any seller. */
+  /** The only sellers this device may pay, each up to its share of the limit, enforced on-chain (D47, D48). */
   sellers?: { address: string; name: string }[];
   revoked: boolean;
   createdAt: EpochMs;

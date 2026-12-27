@@ -55,7 +55,8 @@ export async function buildDecisionContext(
 ): Promise<DecisionContext> {
   const [balance, cap, site, receipts, settings] = await Promise.all([
     deps.wallet.balance(deps.walletContractId),
-    deps.wallet.capUsage(device),
+    // What is left for this seller, when the device has a budget for each (D48).
+    deps.wallet.capUsage(device, req.payTo),
     deps.store.siteRules.get(req.origin),
     deps.store.receipts.list({ origin: req.origin }),
     deps.store.settings.get(),

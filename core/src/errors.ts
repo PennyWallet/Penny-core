@@ -25,6 +25,10 @@ export type PennyErrorCode =
   | 'SETTLEMENT_FAILED'
   | 'PAID_NOT_DELIVERED'
   | 'MERCHANT_REJECTED'
+  /** The shop's payment service refuses this wallet's kind of on-chain limit (D48). */
+  | 'WALLET_NOT_ACCEPTED'
+  /** The shop's payment service won't pay what this payment costs in network fees. */
+  | 'FEE_TOO_HIGH'
   | 'NETWORK_ERROR';
 
 export class PennyError extends Error {
@@ -66,6 +70,8 @@ export function toUserMessage(code: PennyErrorCode): UserMessage {
     case 'WRONG_NETWORK':
     case 'INVALID_REQUEST':
     case 'SELF_PAYMENT':
+    case 'WALLET_NOT_ACCEPTED':
+    case 'FEE_TOO_HIGH':
       return "This site can't be paid with Penny";
     case 'EXPIRED':
     case 'PRICE_CHANGED':

@@ -6,7 +6,7 @@
 import { Address, Keypair, scValToNative, StrKey } from '@stellar/stellar-sdk';
 import { describe, expect, it } from 'vitest';
 import { approveUrl, parseApproveFragment, type PairingRequest } from './pairing.js';
-import { MAX_SELLERS, sellerPolicyParams } from './sellers.js';
+import { MAX_SELLERS, sellerPolicyParams, sellerShare } from './sellers.js';
 
 const seller = (name = 'shop.test:8787') => ({ address: Keypair.random().publicKey(), name });
 const contract = StrKey.encodeContract(new Uint8Array(32).fill(1) as never);
@@ -59,6 +59,31 @@ describe('approved sellers in the pairing link', () => {
     expect(() =>
       parseApproveFragment(hash(r).replace('surface=cli', 'surface=extension')),
     ).toThrow();
+  });
+});
+
+describe('sellerShare', () => {
+  const USDC = 10_000_000n;
+
+  it('splits the daily limit equally, in whole cents, and never past it', () => {
+    expect(sellerShare(USDC, 1)).toBe(USDC);
+    expect(sellerShare(USDC, 2)).toBe(5_000_000n);
+    expect(sellerShare(USDC, 3)).toBe(3_300_000n);
+    expect(sellerShare(USDC, MAX_SELLERS)).toBe(1_000_000n);
+    for (const limit of [USDC, USDC + 1n, USDC - 1n, 123_456_789_012_345_678_901n])
+      for (let n = 1; n <= MAX_SELLERS; n++) {
+        const each = sellerShare(limit, n);
+        expect(each * BigInt(n)).toBeLessThanOrEqual(limit);
+        expect(each % 100_000n).toBe(0n);
+        // What is saved for a device is the shares added up: sharing that again changes nothing.
+        expect(sellerShare(each * BigInt(n), n)).toBe(each);
+      }
+  });
+
+  it('is zero when there is less than a cent each', () => {
+    expect(sellerShare(200_000n, 2)).toBe(100_000n);
+    expect(sellerShare(199_999n, 2)).toBe(0n);
+    expect(sellerShare(0n, 1)).toBe(0n);
   });
 });
 
