@@ -90,3 +90,5 @@ export {
 
 // Protocol adapter contract (x402 and MPP charge implement it)
 export type { ProtocolAdapter } from './protocols/types.js';
+// For the shops server, whose payment checks use the same library.
+export { limitLedgerTimesWait } from './protocols/ledger-times.js';
