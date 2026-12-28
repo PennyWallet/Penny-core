@@ -9,6 +9,7 @@ import { xdr } from '@stellar/stellar-sdk';
 import { ExactStellarScheme } from '@x402/stellar/exact/client';
 import { PennyError } from '../errors.js';
 import type { SigningSession } from '../signing/signer.js';
+import { limitLedgerTimesWait } from './ledger-times.js';
 
 export interface WalletPayer {
   walletContractId: string;
@@ -39,6 +40,7 @@ export function walletScheme(
       return xdr.SorobanAuthorizationEntry.fromXDR(signed, 'base64');
     },
   };
+  limitLedgerTimesWait(opts.horizonUrl);
   const scheme = new ExactStellarScheme(signer as never, {
     url: opts.rpcUrl,
     horizonUrl: opts.horizonUrl,
