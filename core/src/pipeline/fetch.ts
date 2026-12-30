@@ -97,7 +97,7 @@ export async function pennyFetch(
   }
   // E9: the URL after redirects decides origin, site rules and where the paid retry goes.
   const finalUrl = first.url !== '' ? first.url : url;
-  if (sameOrigin(url, finalUrl)) return payFor(deps, first, finalUrl, init ?? {}, opts, false);
+  if (sameOrigin(url, finalUrl)) return payFor(deps, first, finalUrl, init ?? {}, opts);
   // Redirected to another site: it doesn't get the caller's login, and never a repeated form or body.
   if (method !== 'GET' && method !== 'HEAD') {
     throw new PennyError(
@@ -106,7 +106,7 @@ export async function pennyFetch(
     );
   }
   const safe = { ...init, headers: headersForOtherSite(init?.headers) };
-  return payFor(deps, first, finalUrl, safe, opts, false);
+  return payFor(deps, first, finalUrl, safe, opts);
 }
 
 async function payFor(
@@ -115,7 +115,6 @@ async function payFor(
   finalUrl: string,
   init: RequestInit,
   opts: PennyFetchOptions,
-  priceChanged: boolean,
 ): Promise<Response> {
   const adapter = detectProtocol(res402, deps.adapters);
   const builder = deps.builders[adapter.id];
@@ -135,9 +134,7 @@ async function payFor(
     walletContractId: deps.wallet.contractId,
   };
   const ctx = await buildDecisionContext(ctxDeps, req, device);
-  let decision = decide(req, ctx);
-  // A changed price always goes back to the user, even under the auto-pay limit, and the sheet says why.
-  if (priceChanged && decision.kind !== 'deny') decision = { kind: 'ask', reason: 'price_changed' };
+  const decision = decide(req, ctx);
 
   const askUser = async (ask: AskDecision): Promise<void> => {
     const answer = await opts.approver.ask(req, ask);
@@ -204,9 +201,13 @@ async function payFor(
   if ('kind' in outcome) throw new PennyError('USER_REJECTED', 'This payment needs your approval');
 
   const { response, receipt, refused } = outcome;
-  if (receipt.failureReason === 'PRICE_CHANGED' && !priceChanged) {
-    // Ask once more at the new price; a second change in a row is refused.
-    return payFor(deps, response, finalUrl, init, opts, true);
+  if (refused && receipt.failureReason === 'PRICE_CHANGED') {
+    // The site can still use the first signature, so signing the new price too could pay twice (D50).
+    throw new PennyError(
+      'PRICE_CHANGED',
+      `${req.displayDomain} refused your payment and asks a different price now. It could still take the first payment for up to 2 minutes, so Penny stopped. Look at your payments before you try again`,
+      { requestId: req.id },
+    );
   }
   if (refused) {
     throw new PennyError(

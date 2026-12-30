@@ -39,7 +39,7 @@ describe('toUserMessage', () => {
     WALLET_NOT_ACCEPTED: "This site can't be paid with Penny",
     FEE_TOO_HIGH: "This site can't be paid with Penny",
     EXPIRED: 'Payment expired, try again',
-    PRICE_CHANGED: 'Payment expired, try again',
+    PRICE_CHANGED: 'Something went wrong',
     NOT_402: 'Something went wrong',
     DEVICE_REVOKED: 'Something went wrong',
     USER_REJECTED: 'Something went wrong',

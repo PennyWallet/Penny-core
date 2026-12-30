@@ -69,6 +69,7 @@ export type DenyReason =
   | 'site_budget_exceeded'
   | 'site_muted';
 
+/** `price_changed` is never given any more: Penny stops instead of asking again (D50). Kept for older callers. */
 export type AskReason = 'untrusted_site' | 'over_autopay' | 'rate_limited' | 'price_changed';
 
 export type Decision =
