@@ -74,7 +74,6 @@ export function toUserMessage(code: PennyErrorCode): UserMessage {
     case 'FEE_TOO_HIGH':
       return "This site can't be paid with Penny";
     case 'EXPIRED':
-    case 'PRICE_CHANGED':
       return 'Payment expired, try again';
     default:
       return 'Something went wrong';

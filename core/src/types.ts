@@ -69,7 +69,7 @@ export type DenyReason =
   | 'site_budget_exceeded'
   | 'site_muted';
 
-export type AskReason = 'untrusted_site' | 'over_autopay' | 'rate_limited' | 'price_changed';
+export type AskReason = 'untrusted_site' | 'over_autopay' | 'rate_limited';
 
 export type Decision =
   { kind: 'auto' } | { kind: 'ask'; reason: AskReason } | { kind: 'deny'; reason: DenyReason };

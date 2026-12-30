@@ -304,35 +304,30 @@ describe('penny.fetch pipeline', () => {
     expect(await h.store.receipts.inFlight()).toHaveLength(1);
   });
 
-  it('price change on retry re-asks and never pays more silently', async () => {
-    // The 402 that answers the paid retry is the new quote; the re-ask pays it without refetching.
-    h = harness([quote(), quote('900000'), paid()]);
+  // The site still holds the first signed payment, so paying its new price too could charge twice (D50).
+  it.each([
+    ['higher', '900000'],
+    ['lower', '100000'],
+  ])('a %s price after a refusal stops: nothing more is asked, signed or sent', async (_, now) => {
+    h = harness([quote(), quote(now), paid()]);
     await trust(h.store);
-    await pennyFetch(h.deps, URL_, undefined, { approver: h.approver, surface: 'extension' });
-    // First payment was auto (trusted, 0.05); the new price had to be asked even though 0.09 < 0.10.
-    expect(h.asks.map((a) => [a.decision, a.req.amount])).toEqual([
-      [{ kind: 'ask', reason: 'price_changed' }, 900_000n],
-    ]);
-    const receipts = await h.store.receipts.list();
-    expect(receipts.map((r) => [r.amount, r.status, r.failureReason ?? null]).sort()).toEqual(
-      [
-        // Refused, but the site still holds the signed payment: the chain decides (D39).
-        [500_000n, 'unknown', 'PRICE_CHANGED'],
-        [900_000n, 'settled', null],
-      ].sort(),
-    );
-  });
-
-  it('a declined new price ends the payment', async () => {
-    h = harness([quote(), quote('900000')], {
-      answers: [{ approved: true, trustSite: false }, { approved: false }],
+    const answer = pennyFetch(h.deps, URL_, undefined, {
+      approver: h.approver,
+      surface: 'extension',
     });
-    expect(
-      await code(
-        pennyFetch(h.deps, URL_, undefined, { approver: h.approver, surface: 'extension' }),
-      ),
-    ).toBe('USER_REJECTED');
+    await expect(answer).rejects.toMatchObject({
+      code: 'PRICE_CHANGED',
+      message: expect.stringContaining('could still take the first payment') as string,
+    });
+    expect(h.asks).toEqual([]);
     expect(h.builds).toEqual(['req-1']);
+    expect(h.calls).toHaveLength(2);
+    // Refused, but only the chain can say it wasn't paid (D39).
+    expect(await only(h.store)).toMatchObject({
+      amount: 500_000n,
+      status: 'unknown',
+      failureReason: 'PRICE_CHANGED',
+    });
   });
 
   it('a second 402 at the same price is MERCHANT_REJECTED, not a re-ask', async () => {
