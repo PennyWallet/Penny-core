@@ -16,6 +16,7 @@ const WHY: Record<AskReason, string> = {
   untrusted_site: "You haven't paid this site before.",
   over_autopay: 'This is above your auto-pay limit.',
   rate_limited: 'This site was paid automatically a moment ago.',
+  price_changed: 'The price changed since you last saw it.',
 };
 
 export interface ApprovalSheetProps {
